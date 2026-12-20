@@ -2903,6 +2903,8 @@ NDQXASA5NROfD7wIRgBa/gAtBwClA685OCwyLjM1NTM4GkY9FTF4vAMCug8ORv8UA60IITcwE3AAPpwP
         byKey = {},
         selected = {},
         entries = {},
+        displays = {},
+        displayTokens = { Knife = 0, Gun = 0 },
         busy = {},
         enabled = false,
         kind = "All",
@@ -2940,6 +2942,21 @@ NDQXASA5NROfD7wIRgBa/gAtBwClA685OCwyLjM1NTM4GkY9FTF4vAMCug8ORv8UA60IITcwE3AAPpwP
         if object:IsA("BasePart") then
             table.insert(entry.restore, { object, "LocalTransparencyModifier", object.LocalTransparencyModifier })
             object.LocalTransparencyModifier = 1
+        elseif object:IsA("Decal") or object:IsA("Texture") then
+            table.insert(entry.restore, { object, "Transparency", object.Transparency })
+            object.Transparency = 1
+        elseif SKIN_EFFECT_CLASSES[object.ClassName] then
+            table.insert(entry.restore, { object, "Enabled", object.Enabled })
+            object.Enabled = false
+        end
+    end
+
+    local function hideDisplayOriginal(entry, object)
+        if object:IsA("BasePart") then
+            table.insert(entry.restore, { object, "LocalTransparencyModifier", object.LocalTransparencyModifier })
+            table.insert(entry.restore, { object, "Transparency", object.Transparency })
+            object.LocalTransparencyModifier = 1
+            object.Transparency = 1
         elseif object:IsA("Decal") or object:IsA("Texture") then
             table.insert(entry.restore, { object, "Transparency", object.Transparency })
             object.Transparency = 1
@@ -3024,7 +3041,7 @@ NDQXASA5NROfD7wIRgBa/gAtBwClA685OCwyLjM1NTM4GkY9FTF4vAMCug8ORv8UA60IITcwE3AAPpwP
             if not item then
                 parts[#parts + 1] = kind .. ": default"
             else
-                local held, applied = false, false
+                local held, applied, displayApplied, displayPresent = false, false, false, false
                 if character then
                     for _, tool in ipairs(character:GetChildren()) do
                         if tool:IsA("Tool") and self:toolKind(tool) == kind then
@@ -3035,15 +3052,25 @@ NDQXASA5NROfD7wIRgBa/gAtBwClA685OCwyLjM1NTM4GkY9FTF4vAMCug8ORv8UA60IITcwE3AAPpwP
                             end
                         end
                     end
+                    local reference = character:FindFirstChild("DisplayRef" .. kind)
+                    local display = reference and reference.Value
+                    if display and display.Parent then
+                        displayPresent = true
+                        local displayEntry = self.displays[kind]
+                        if displayEntry and displayEntry.skinKey == key
+                            and displayEntry.visual and displayEntry.visual.Parent then
+                            displayApplied = true
+                        end
+                    end
                 end
                 local suffix
                 if not self.enabled then
                     suffix = "off"
-                elseif applied then
+                elseif applied or displayApplied then
                     suffix = "applied"
                 elseif not item.model then
                     suffix = "no model"
-                elseif held then
+                elseif held or displayPresent then
                     suffix = "pending"
                 else
                     suffix = "equip " .. kind
@@ -3090,6 +3117,23 @@ NDQXASA5NROfD7wIRgBa/gAtBwClA685OCwyLjM1NTM4GkY9FTF4vAMCug8ORv8UA60IITcwE3AAPpwP
         self:UpdateStatus()
     end
 
+    function engine:ClearDisplay(kind)
+        self.displayTokens[kind] = (self.displayTokens[kind] or 0) + 1
+        local entry = self.displays[kind]
+        if not entry then
+            return
+        end
+        self.displays[kind] = nil
+        disconnectEntry(entry)
+        self:UpdateStatus()
+    end
+
+    function engine:ClearDisplays()
+        for _, kind in ipairs({ "Knife", "Gun" }) do
+            self:ClearDisplay(kind)
+        end
+    end
+
     function engine:ClearAll()
         local tools = {}
         for tool in pairs(self.entries) do
@@ -3097,6 +3141,197 @@ NDQXASA5NROfD7wIRgBa/gAtBwClA685OCwyLjM1NTM4GkY9FTF4vAMCug8ORv8UA60IITcwE3AAPpwP
         end
         for _, tool in ipairs(tools) do
             self:ClearTool(tool)
+        end
+        self:ClearDisplays()
+    end
+
+    function engine:GetDisplayTransparency()
+        if LocalPlayer.CameraMode == Enum.CameraMode.LockFirstPerson then
+            return 1
+        end
+        local character = LocalPlayer.Character
+        local head = character and character:FindFirstChild("Head")
+        local camera = workspace and workspace.CurrentCamera
+        if camera and head then
+            local ok, distance = pcall(function()
+                return (camera.CFrame.Position - head.Position).Magnitude
+            end)
+            if ok and distance < 1.4 then
+                return 1
+            end
+        end
+        return 0
+    end
+
+    function engine:RenderDisplays()
+        local transparency = self:GetDisplayTransparency()
+        for _, entry in pairs(self.displays) do
+            for _, saved in ipairs(entry.restore) do
+                local object, property = saved[1], saved[2]
+                if object.Parent then
+                    if property == "Enabled" then
+                        if object.Enabled then
+                            object.Enabled = false
+                        end
+                    elseif (property == "Transparency" or property == "LocalTransparencyModifier")
+                        and object[property] ~= 1 then
+                        object[property] = 1
+                    end
+                end
+            end
+            entry.ltm = transparency
+            for object in pairs(entry.appearance) do
+                if object.Parent and object.LocalTransparencyModifier ~= transparency then
+                    object.LocalTransparencyModifier = transparency
+                end
+            end
+            for object, enabled in pairs(entry.effects) do
+                if object.Parent then
+                    local wanted = enabled and transparency < 1
+                    if object.Enabled ~= wanted then
+                        object.Enabled = wanted
+                    end
+                end
+            end
+        end
+    end
+
+    function engine:ApplyDisplay(kind)
+        if kind ~= "Knife" and kind ~= "Gun" then
+            return
+        end
+        local character = LocalPlayer.Character
+        local reference = character and character:FindFirstChild("DisplayRef" .. kind)
+        local display = reference and reference.Value
+        local key = self.selected[kind]
+        local item = key and self.byKey[key]
+        local existing = self.displays[kind]
+        if existing and existing.skinKey == key and existing.display == display
+            and existing.visual and existing.visual.Parent then
+            return
+        end
+        self:ClearDisplay(kind)
+        if not self.enabled or not item or not item.model or not display or not display.Parent then
+            self:UpdateStatus()
+            return
+        end
+        local token = self.displayTokens[kind]
+        task.spawn(function()
+            local rigid
+            for _ = 1, 60 do
+                if self.displayTokens[kind] ~= token or not self.enabled or self.selected[kind] ~= key
+                    or LocalPlayer.Character ~= character or not display.Parent then
+                    return
+                end
+                rigid = display:FindFirstChildWhichIsA("RigidConstraint", true)
+                if rigid and rigid.Attachment0 and rigid.Attachment1 then
+                    break
+                end
+                rigid = nil
+                task.wait(0.1)
+            end
+            if not rigid or not rigid.Attachment1 or self.displayTokens[kind] ~= token then
+                return
+            end
+            local visual
+            local buildOk = pcall(function()
+                visual = SkinModel.build(item.model, item.model.d)
+            end)
+            if not buildOk or not visual or not visual:IsA("BasePart") then
+                if visual then
+                    pcall(function()
+                        visual:Destroy()
+                    end)
+                end
+                return
+            end
+            if self.displayTokens[kind] ~= token or not self.enabled or self.selected[kind] ~= key
+                or LocalPlayer.Character ~= character or not display.Parent then
+                pcall(function()
+                    visual:Destroy()
+                end)
+                return
+            end
+            local mountPart = rigid.Attachment1.Parent
+            if not (mountPart and mountPart:IsA("BasePart")) then
+                mountPart = display:IsA("BasePart") and display or display:FindFirstChildWhichIsA("BasePart", true)
+            end
+            if not mountPart then
+                pcall(function()
+                    visual:Destroy()
+                end)
+                return
+            end
+            local attachment = CFrame.identity
+            if item.model.a1 then
+                local okFrame, frame = pcall(decodeSkinFrame, item.model.a1)
+                if okFrame and frame then
+                    attachment = frame
+                end
+            end
+            local offset = rigid.Attachment1.CFrame * attachment:Inverse()
+            visual.Name = "DuskSkinDisplay"
+            visual.CFrame = mountPart.CFrame * offset
+            local weld = Instance.new("Weld")
+            weld.Name = "DuskSkinMount"
+            weld.Part0 = mountPart
+            weld.Part1 = visual
+            weld.C0 = offset
+            weld.Parent = visual
+            visual.Parent = display.Parent or workspace
+            local entry = {
+                kind = kind, skinKey = key, skinName = item.name,
+                display = display, mount = mountPart, visual = visual,
+                restore = {}, connections = {}, appearance = {}, effects = {},
+            }
+            self.displays[kind] = entry
+            local function capture(object)
+                if object:IsA("BasePart") then
+                    entry.appearance[object] = true
+                elseif SKIN_EFFECT_CLASSES[object.ClassName] then
+                    entry.effects[object] = object.Enabled
+                end
+            end
+            capture(visual)
+            for _, object in ipairs(visual:GetDescendants()) do
+                capture(object)
+            end
+            local originals = {}
+            if display:IsA("BasePart") or display:IsA("Decal") or display:IsA("Texture")
+                or SKIN_EFFECT_CLASSES[display.ClassName] then
+                originals[#originals + 1] = display
+            end
+            for _, object in ipairs(display:GetDescendants()) do
+                originals[#originals + 1] = object
+            end
+            for _, object in ipairs(originals) do
+                hideDisplayOriginal(entry, object)
+            end
+            entry.connections[#entry.connections + 1] = display.DescendantAdded:Connect(function(object)
+                if self.displays[kind] == entry then
+                    hideDisplayOriginal(entry, object)
+                end
+            end)
+            entry.connections[#entry.connections + 1] = display.AncestryChanged:Connect(function()
+                if self.displays[kind] == entry and not display.Parent then
+                    task.defer(function()
+                        if self.displays[kind] == entry then
+                            self:ApplyDisplay(kind)
+                        end
+                    end)
+                end
+            end)
+            self:RenderDisplays()
+            self:UpdateStatus()
+        end)
+    end
+
+    function engine:ApplyDisplays()
+        if not self.enabled then
+            return
+        end
+        for _, kind in ipairs({ "Knife", "Gun" }) do
+            self:ApplyDisplay(kind)
         end
     end
 
@@ -3120,13 +3355,21 @@ NDQXASA5NROfD7wIRgBa/gAtBwClA685OCwyLjM1NTM4GkY9FTF4vAMCug8ORv8UA60IITcwE3AAPpwP
                         end)
                     end
                 end
+                local reference = character:FindFirstChild("DisplayRef" .. kind)
+                local display = reference and reference.Value
+                if display and display.Parent then
+                    found = true
+                end
+                if self.enabled then
+                    self:ApplyDisplay(kind)
+                end
             end
         end
         if manual then
             if not anySelected then
                 self:Notify("Select a skin first.")
             elseif not found then
-                self:Notify("Equip the matching Knife or Gun to preview the selected visual.")
+                self:Notify("Equip the matching Knife or Gun, or wait for your character's weapon display.")
             end
         end
         self:UpdateStatus()
@@ -3179,9 +3422,14 @@ NDQXASA5NROfD7wIRgBa/gAtBwClA685OCwyLjM1NTM4GkY9FTF4vAMCug8ORv8UA60IITcwE3AAPpwP
                 self:ClearTool(tool)
             end
         end
-        local held = false
+        local held, displayPresent = false, false
+        local character = LocalPlayer.Character
+        if character then
+            local reference = character:FindFirstChild("DisplayRef" .. kind)
+            local display = reference and reference.Value
+            displayPresent = display ~= nil and display.Parent ~= nil
+        end
         if self.enabled then
-            local character = LocalPlayer.Character
             if character then
                 for _, tool in ipairs(character:GetChildren()) do
                     if tool:IsA("Tool") and self:toolKind(tool) == kind then
@@ -3192,7 +3440,8 @@ NDQXASA5NROfD7wIRgBa/gAtBwClA685OCwyLjM1NTM4GkY9FTF4vAMCug8ORv8UA60IITcwE3AAPpwP
                     end
                 end
             end
-            if not held then
+            self:ApplyDisplay(kind)
+            if not held and not displayPresent then
                 self:Notify("Selected " .. item.name .. " (" .. kind .. "). Equip your " .. kind .. " to preview it.")
             end
         end
@@ -3219,6 +3468,12 @@ NDQXASA5NROfD7wIRgBa/gAtBwClA685OCwyLjM1NTM4GkY9FTF4vAMCug8ORv8UA60IITcwE3AAPpwP
         end
         for _, tool in ipairs(stale) do
             self:ClearTool(tool)
+        end
+        for _, kind in ipairs({ "Knife", "Gun" }) do
+            local entry = self.displays[kind]
+            if entry and not byKey[entry.skinKey] then
+                self:ClearDisplay(kind)
+            end
         end
         self:RefreshPick()
         if not silent then
@@ -3403,6 +3658,7 @@ NDQXASA5NROfD7wIRgBa/gAtBwClA685OCwyLjM1NTM4GkY9FTF4vAMCug8ORv8UA60IITcwE3AAPpwP
 
     local activeCharacter
     local characterConnections = {}
+    local watchedReferences = {}
 
     local function clearCharacterConnections()
         for _, connection in ipairs(characterConnections) do
@@ -3411,6 +3667,20 @@ NDQXASA5NROfD7wIRgBa/gAtBwClA685OCwyLjM1NTM4GkY9FTF4vAMCug8ORv8UA60IITcwE3AAPpwP
             end)
         end
         table.clear(characterConnections)
+        table.clear(watchedReferences)
+    end
+
+    local function displayKindOf(object)
+        if not object or not object:IsA("ObjectValue") then
+            return nil
+        end
+        if object.Name == "DisplayRefKnife" then
+            return "Knife"
+        end
+        if object.Name == "DisplayRefGun" then
+            return "Gun"
+        end
+        return nil
     end
 
     function engine:WatchCharacter(character)
@@ -3434,13 +3704,55 @@ NDQXASA5NROfD7wIRgBa/gAtBwClA685OCwyLjM1NTM4GkY9FTF4vAMCug8ORv8UA60IITcwE3AAPpwP
                 end
             end)
         end
-        for _, child in ipairs(character:GetChildren()) do
-            attachTool(child)
+        local function scheduleDisplay(kind)
+            task.defer(function()
+                if activeCharacter ~= character then
+                    return
+                end
+                if self.enabled then
+                    self:ApplyDisplay(kind)
+                else
+                    self:ClearDisplay(kind)
+                end
+                self:UpdateStatus()
+            end)
         end
-        characterConnections[#characterConnections + 1] = character.ChildAdded:Connect(attachTool)
+        local function watchReference(reference)
+            if not reference or watchedReferences[reference] then
+                return
+            end
+            local kind = displayKindOf(reference)
+            if not kind then
+                return
+            end
+            watchedReferences[reference] = true
+            characterConnections[#characterConnections + 1] = reference:GetPropertyChangedSignal("Value"):Connect(function()
+                scheduleDisplay(kind)
+            end)
+            scheduleDisplay(kind)
+        end
+        for _, child in ipairs(character:GetChildren()) do
+            if child:IsA("Tool") then
+                attachTool(child)
+            else
+                watchReference(child)
+            end
+        end
+        characterConnections[#characterConnections + 1] = character.ChildAdded:Connect(function(child)
+            if child:IsA("Tool") then
+                attachTool(child)
+            else
+                watchReference(child)
+            end
+        end)
         characterConnections[#characterConnections + 1] = character.ChildRemoved:Connect(function(child)
             if child:IsA("Tool") then
                 self:ClearTool(child)
+                return
+            end
+            local kind = displayKindOf(child)
+            if kind then
+                scheduleDisplay(kind)
             end
         end)
         self:UpdateStatus()
@@ -3456,15 +3768,24 @@ NDQXASA5NROfD7wIRgBa/gAtBwClA685OCwyLjM1NTM4GkY9FTF4vAMCug8ORv8UA60IITcwE3AAPpwP
 
     engine:Rescan(true)
 
+    local RenderService = Services.RunService
+    if RenderService and RenderService.RenderStepped then
+        RenderService.RenderStepped:Connect(function()
+            if next(engine.displays) ~= nil then
+                engine:RenderDisplays()
+            end
+        end)
+    end
+
     local SkinSection = Tabs.Skinchanger:Section({
         Title = "Visual Skins",
-        Description = "Client-side preview of knife and gun skins on your held weapon.",
+        Description = "Client-side preview of knife and gun skins on your held weapon and body display.",
         Icon = "paintbrush",
     })
 
     SkinSection:Toggle({
         Title = "Enable Visual Skinchanger",
-        Description = "Only changes what you see on your held weapon. Inventory and server data stay untouched.",
+        Description = "Only changes what you see on your weapon and its body display. Inventory and server data stay untouched.",
         Icon = "paintbrush",
         Flag = "SkinchangerEnabled",
         Default = false,
@@ -3519,7 +3840,7 @@ NDQXASA5NROfD7wIRgBa/gAtBwClA685OCwyLjM1NTM4GkY9FTF4vAMCug8ORv8UA60IITcwE3AAPpwP
 
     skinPick = SkinSection:Dropdown({
         Title = "Skin",
-        Description = "Pick any catalog skin; it is previewed while you hold the matching weapon type.",
+        Description = "Pick any catalog skin; it is previewed on the matching weapon and your body display.",
         Flag = "SkinchangerPick",
         Values = {},
         Multi = false,
@@ -3544,7 +3865,8 @@ NDQXASA5NROfD7wIRgBa/gAtBwClA685OCwyLjM1NTM4GkY9FTF4vAMCug8ORv8UA60IITcwE3AAPpwP
     })
 
     SkinSection:Button({
-        Title = "Apply To Held Weapon",
+        Title = "Apply To Character",
+        Description = "Re-apply the selected visuals to your held weapon and body display.",
         Icon = "paintbrush",
         Style = "Primary",
         Callback = function()

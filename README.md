@@ -17,3 +17,5 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/zxypablo11/Dusk-MM2/m
 ```
 
 The loader fetches the latest `mm2.lua` from `main` with a cache-busting parameter.
+
+The Skinchanger applies visuals to the held weapon and to the weapon displays attached to your own character (DisplayRefKnife / DisplayRefGun).
