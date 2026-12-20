@@ -1,0 +1,19 @@
+# Dusk MM2
+
+Client-side MM2 UI script with the visual Skinchanger.
+
+## Loadstring
+
+Run the current script directly:
+
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/zxypablo11/Dusk-MM2/main/mm2.lua"))()
+```
+
+Or run the loader:
+
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/zxypablo11/Dusk-MM2/main/loader.lua"))()
+```
+
+The loader fetches the latest `mm2.lua` from `main` with a cache-busting parameter.
