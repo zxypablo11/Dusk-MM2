@@ -48,6 +48,19 @@ local DUSK_BASE = "https://raw.githubusercontent.com/zxypablo11/Dusk-MM2/main/"
 local uiSource = game:HttpGet(DUSK_BASE .. "mm2.lua?v=" .. tostring(os.time()))
 local uiChunk, uiError = loadstring(uiSource, "=Dusk_MM2_mm2")
 if uiChunk then
+    if type(setfenv) == "function" and type(getfenv) == "function" then
+        pcall(function()
+            local env = getfenv(uiChunk)
+            local genv = type(getgenv) == "function" and getgenv() or nil
+            if type(env) == "table" and type(genv) == "table" then
+                for name, value in pairs(genv) do
+                    if env[name] == nil then
+                        env[name] = value
+                    end
+                end
+            end
+        end)
+    end
     local ok, runtimeError = pcall(uiChunk)
     if not ok then
         warn("[Dusk] mm2.lua failed: " .. tostring(runtimeError))

@@ -2,6 +2,31 @@ if not game:IsLoaded() then
     game.Loaded:Wait()
 end
 
+-- Executor globals can be missing inside nested loadstring chunks; pull them in first.
+do
+    local genv
+    local ok, result = pcall(function()
+        return type(getgenv) == "function" and getgenv() or nil
+    end)
+    if ok then
+        genv = result
+    end
+    if type(genv) == "table" then
+        if type(sethiddenproperty) ~= "function" then
+            local hiddenSetter = rawget(genv, "sethiddenproperty") or rawget(genv, "sethiddenprop")
+            if type(hiddenSetter) == "function" then
+                sethiddenproperty = hiddenSetter
+            end
+        end
+        if type(firetouchinterest) ~= "function" and type(rawget(genv, "firetouchinterest")) == "function" then
+            firetouchinterest = rawget(genv, "firetouchinterest")
+        end
+        if http_request == nil and rawget(genv, "http_request") ~= nil then
+            http_request = rawget(genv, "http_request")
+        end
+    end
+end
+
 local module = loadstring(game:HttpGet("https://raw.smokingscripts.org/module"))()
 
 local OASIS_URL = "https://raw.githubusercontent.com/Mold53/OasisUI/v1.14.1/dist/OasisUI.lua"
