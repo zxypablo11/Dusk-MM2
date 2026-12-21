@@ -18,6 +18,12 @@ do
                 sethiddenproperty = hiddenSetter
             end
         end
+        if type(gethiddenproperty) ~= "function" then
+            local hiddenGetter = rawget(genv, "gethiddenproperty") or rawget(genv, "gethiddenprop")
+            if type(hiddenGetter) == "function" then
+                gethiddenproperty = hiddenGetter
+            end
+        end
         if type(firetouchinterest) ~= "function" and type(rawget(genv, "firetouchinterest")) == "function" then
             firetouchinterest = rawget(genv, "firetouchinterest")
         end
@@ -974,7 +980,7 @@ local Target = TargetSection:Dropdown({
 })
 
 local FLING_COOLDOWN = 4
-local FLING_POWER = 10000
+local FLING_POWER = 4.5e8
 local FLING_MAX_DY = 140
 local FLING_MAX_RISE = 320
 local SHERIFF_ROLES = { Sheriff = true, Hero = true }
@@ -1032,12 +1038,28 @@ local function runFling(player, allowDead)
 
     flingCharacter = character
     flingHome = root.CFrame
+    if humanoid and humanoid.Health > 0 then
+        pcall(function() humanoid.PlatformStand = true end)
+    end
     local canClaim = typeof(sethiddenproperty) == "function"
     local moved = false
-    local flip = 0.1
+    local flip = 1
+    local spin = 9e8
     local started = os.clock()
+    local targetStartPos = nil
+    local bindFrame = 0
+    local flungAt = nil
 
-    while os.clock() - started < 1 do
+    local camera = workspace and workspace.CurrentCamera
+    local look = (camera and camera.CFrame and camera.CFrame.LookVector) or Vector3.new(0, 0, -1)
+    local flat = Vector3.new(look.X, 0, look.Z)
+    if flat.Magnitude < 0.05 then
+        flat = Vector3.new(0, 0, -1)
+    end
+    flat = flat.Unit
+    local thrust = (flat * 0.45 + Vector3.new(0, 1, 0) * 0.55).Unit * FLING_POWER
+
+    while os.clock() - started < 4 do
         RunService.Heartbeat:Wait()
         character = LocalPlayer.Character
         humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -1052,29 +1074,45 @@ local function runFling(player, allowDead)
         end
 
         local targetY = targetPart.Position.Y
-        if not allowDead and (targetY < VOID_Y + 400
+        if not allowDead and targetStartPos and (targetY < VOID_Y + 400
             or targetY > flingHome.Position.Y + FLING_MAX_RISE
             or targetY < flingHome.Position.Y - FLING_MAX_DY
             or targetPart.AssemblyLinearVelocity.Magnitude > 340) then
             break
         end
 
-        root.CFrame = targetPart.CFrame
-        moved = true
-        flingLastAt[player] = os.clock()
+        if not targetStartPos then
+            targetStartPos = targetPart.Position
+        end
+
+        bindFrame += 1
         if canClaim then
-            pcall(function() sethiddenproperty(root, "PhysicsRepRootPart", targetPart) end)
+            local needBind = (bindFrame % 30) == 1
+            if not needBind and typeof(gethiddenproperty) == "function" then
+                local okRead, bound = pcall(gethiddenproperty, root, "PhysicsRepRootPart")
+                needBind = (not okRead) or bound ~= targetPart
+            end
+            if needBind then
+                pcall(sethiddenproperty, root, "PhysicsRepRootPart", targetPart)
+            end
             flingClaimedPart = root
         end
-        local velocity = root.AssemblyLinearVelocity
-        root.AssemblyLinearVelocity = velocity * FLING_POWER + Vector3.new(0, FLING_POWER, 0)
-        RunService.RenderStepped:Wait()
-        if not root.Parent then break end
-        root.AssemblyLinearVelocity = velocity
-        RunService.Stepped:Wait()
-        if not root.Parent then break end
-        root.AssemblyLinearVelocity = velocity + Vector3.new(0, flip, 0)
+
+        root.CFrame = CFrame.new(targetPart.Position) * CFrame.Angles(-math.pi / 2, 0, 0)
+        root.AssemblyLinearVelocity = thrust
+        root.AssemblyAngularVelocity = Vector3.new(spin * flip, spin * flip, spin * flip)
         flip = -flip
+        moved = true
+        flingLastAt[player] = os.clock()
+
+        if targetPart.AssemblyLinearVelocity.Magnitude > 250
+            or (targetPart.Position - targetStartPos).Magnitude > 25 then
+            if not flungAt then
+                flungAt = os.clock()
+            elseif os.clock() - flungAt > 1.0 then
+                break
+            end
+        end
     end
 
     local currentRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
@@ -1101,6 +1139,10 @@ local function runFling(player, allowDead)
                     part.AssemblyAngularVelocity = Vector3.zero
                 end
             end
+            local resetRoot = character:FindFirstChild("HumanoidRootPart")
+            if resetRoot then
+                resetRoot.CFrame = home
+            end
             RunService.Heartbeat:Wait()
         end
         character = LocalPlayer.Character
@@ -1112,8 +1154,11 @@ local function runFling(player, allowDead)
                 root.AssemblyLinearVelocity = Vector3.zero
                 root.AssemblyAngularVelocity = Vector3.zero
             end
-            if humanoid and humanoid.Health > 0 then
-                pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+            if humanoid then
+                pcall(function() humanoid.PlatformStand = false end)
+                if humanoid.Health > 0 then
+                    pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+                end
             end
         end
     end
@@ -1345,6 +1390,17 @@ AutoFarmModule:Toggle({
                     break
                 end
                 pcall(function()
+                    if not TargetModel("Spawns") and not TargetModel("CoinContainer") then
+                        return
+                    end
+                    local murderer = findMurdererPlayer()
+                    if not murderer or murderer == LocalPlayer then
+                        return
+                    end
+                    local murdererHumanoid = murderer.Character and murderer.Character:FindFirstChildOfClass("Humanoid")
+                    if not murdererHumanoid or murdererHumanoid.Health <= 0 then
+                        return
+                    end
                     local role = roles and roles[LocalPlayer.Name]
                     local dead = role and (role.Killed or role.Dead) or false
                     if not dead then
@@ -1352,8 +1408,8 @@ AutoFarmModule:Toggle({
                         local humanoid = character and character:FindFirstChildOfClass("Humanoid")
                         dead = humanoid ~= nil and humanoid.Health <= 0
                     end
-                    if (TrackCoinBag() or dead) and Murderer ~= LocalPlayer.Name then
-                        flingRole(MURDERER_ROLES, Murderer, true)
+                    if TrackCoinBag() or dead then
+                        flingRole(MURDERER_ROLES, murderer.Name, true)
                     end
                 end)
             end

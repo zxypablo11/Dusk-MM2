@@ -28,3 +28,5 @@ The client-side Elite attribute is applied automatically without a toggle.
 
 Silent Aim now hooks the gun's Shoot remote and rewrites the target CFrame directly onto the murderer with movement prediction.
 Auto End Round also works after death/lobby state without the alive-only distance window blocking the murderer.
+
+Fling now uses the sustained rep-root method: bind PhysicsRepRootPart, repeated root placement with PlatformStand, high AssemblyLinearVelocity/AssemblyAngularVelocity pulses, and active-round gating for Auto End Round.
