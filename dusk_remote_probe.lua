@@ -177,6 +177,9 @@ local function formatPack(pack, emptyText)
 end
 
 local function makeArgsPack(list)
+    if type(list) ~= "table" then
+        list = {}
+    end
     local pack = { n = #list }
     for index = 1, #list do
         pack[index] = list[index]
@@ -423,7 +426,11 @@ local function probeOneRemote(remote, templates, delayBetween, runId)
         if state.runToken ~= runId then
             return
         end
-        local argsPack = makeArgsPack(template.args)
+        local templateArgs = template.args
+        if templateArgs == nil then
+            templateArgs = template[2]
+        end
+        local argsPack = makeArgsPack(templateArgs)
         local argsText = formatPack(argsPack)
         local head = remote:GetFullName() .. "(" .. argsText .. ")"
         if isFunction then
@@ -555,25 +562,33 @@ local function probeBattlepass()
 end
 
 local function readLevelSnapshot()
-    local text = ""
     local levelRemote = findRemoteByName("GetPlayerLevel")
-    if levelRemote then
-        local result = invokeWithTimeout(levelRemote, makeArgsPack({}), 3)
-        if result.ok then
-            text = formatPack(result.pack, "(no return)")
-        else
-            text = "ERROR " .. tostring(result.error)
-        end
-    else
+    if not levelRemote then
         local pathRemote = resolvePath("ReplicatedStorage.Remotes.Extras.GetPlayerLevel")
         if pathRemote and pathRemote:IsA("RemoteFunction") then
-            local result = invokeWithTimeout(pathRemote, makeArgsPack({}), 3)
-            text = result.ok and formatPack(result.pack, "(no return)") or ("ERROR " .. tostring(result.error))
-        else
-            text = "(GetPlayerLevel not found)"
+            levelRemote = pathRemote
         end
     end
-    return text
+    if not levelRemote then
+        return "(GetPlayerLevel not found)"
+    end
+    local attempts = {
+        makeArgsPack({}),
+        makeArgsPack({ LocalPlayer.Name }),
+    }
+    local lastFailure = nil
+    for _, argsPack in ipairs(attempts) do
+        local result = invokeWithTimeout(levelRemote, argsPack, 3)
+        if result.ok then
+            return formatPack(result.pack, "(no return)")
+        end
+        if not result.done then
+            lastFailure = "ERROR TIMEOUT"
+        else
+            lastFailure = "ERROR " .. tostring(result.error)
+        end
+    end
+    return lastFailure or "ERROR"
 end
 
 local function xpBoostTest()
@@ -665,6 +680,11 @@ end
 
 local function getPathInputRemote()
     local path = pathBox and tostring(pathBox.Text or "") or ""
+    if path:match("^%s*$") then
+        log("No remote path entered. Pick a remote or paste a path.")
+        setStatus("No remote path.")
+        return nil
+    end
     local instance = resolvePath(path)
     if not instance then
         log("Remote not found: " .. path)
@@ -732,37 +752,45 @@ local function ensureHook()
         oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
             local method = getnamecallmethod()
             if state.live and typeof(self) == "Instance"
-                and (method == "FireServer" or method == "InvokeServer")
-                and (self:IsA("RemoteEvent") or self:IsA("UnreliableRemoteEvent") or self:IsA("RemoteFunction")) then
-                local incoming = table.pack(...)
-                if method == "InvokeServer" then
+                and (method == "FireServer" or method == "InvokeServer") then
+                -- Read properties only; Instance method calls here would run nested
+                -- namecalls and can overwrite oldNamecall's method on some executors.
+                local className = self.ClassName
+                local isRemote = className == "RemoteEvent"
+                    or className == "UnreliableRemoteEvent"
+                    or className == "RemoteFunction"
+                if isRemote then
+                    local incoming = table.pack(...)
+                    if method == "InvokeServer" then
+                        local results = table.pack(oldNamecall(self, ...))
+                        pcall(function()
+                            local path = self:GetFullName()
+                            local argsText = formatPack(incoming)
+                            local resultText = formatPack(table.pack(table.unpack(results, 2, results.n)), "")
+                            state.lastCallByPath[path] = {
+                                method = method,
+                                args = argsText,
+                                result = resultText,
+                                count = ((state.lastCallByPath[path] or {}).count or 0) + 1,
+                            }
+                            log("[LIVE] " .. method .. " " .. path .. "(" .. argsText .. ")" .. (resultText ~= "" and (" -> " .. resultText) or ""))
+                        end)
+                        return table.unpack(results, 1, results.n)
+                    end
                     local results = table.pack(oldNamecall(self, ...))
                     pcall(function()
                         local path = self:GetFullName()
                         local argsText = formatPack(incoming)
-                        local resultText = formatPack(table.pack(table.unpack(results, 2, results.n)), "")
                         state.lastCallByPath[path] = {
                             method = method,
                             args = argsText,
-                            result = resultText,
+                            result = "",
                             count = ((state.lastCallByPath[path] or {}).count or 0) + 1,
                         }
-                        log("[LIVE] " .. method .. " " .. path .. "(" .. argsText .. ")" .. (resultText ~= "" and (" -> " .. resultText) or ""))
+                        log("[LIVE] " .. method .. " " .. path .. "(" .. argsText .. ")")
                     end)
                     return table.unpack(results, 1, results.n)
                 end
-                pcall(function()
-                    local path = self:GetFullName()
-                    local argsText = formatPack(incoming)
-                    state.lastCallByPath[path] = {
-                        method = method,
-                        args = argsText,
-                        result = "",
-                        count = ((state.lastCallByPath[path] or {}).count or 0) + 1,
-                    }
-                    log("[LIVE] " .. method .. " " .. path .. "(" .. argsText .. ")")
-                end)
-                return oldNamecall(self, ...)
             end
             return oldNamecall(self, ...)
         end)

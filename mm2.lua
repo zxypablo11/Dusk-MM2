@@ -41,10 +41,117 @@ do
     end
 end
 
-local module = loadstring(game:HttpGet("https://raw.smokingscripts.org/module"))()
+local function fetchRemoteSource(url)
+    local function extractBody(response)
+        if type(response) == "string" then
+            if #response > 0 then
+                return response
+            end
+            return nil
+        end
+        if type(response) == "table" then
+            local body = response.Body or response.body or response.Content or response.content
+            if type(body) == "string" and #body > 0 then
+                return body
+            end
+        end
+        return nil
+    end
+    local okGet, body = pcall(function()
+        return game:HttpGet(url)
+    end)
+    if okGet then
+        local text = extractBody(body)
+        if text then
+            return text
+        end
+    end
+    local okNoCache, noCacheBody = pcall(function()
+        return game:HttpGet(url, true)
+    end)
+    if okNoCache then
+        local text = extractBody(noCacheBody)
+        if text then
+            return text
+        end
+    end
+    local requestFn = http_request
+    if type(requestFn) ~= "function" then
+        local okEnv, genv = pcall(function()
+            return type(getgenv) == "function" and getgenv() or nil
+        end)
+        if okEnv and type(genv) == "table" then
+            requestFn = rawget(genv, "http_request") or rawget(genv, "request")
+            if type(requestFn) ~= "function" then
+                local synLib = rawget(genv, "syn")
+                if type(synLib) == "table" then
+                    requestFn = synLib.request
+                end
+            end
+        end
+    end
+    if type(requestFn) ~= "function" then
+        requestFn = (syn and syn.request) or (http and http.request) or (fluxus and fluxus.request) or request
+    end
+    if type(requestFn) == "function" then
+        local okRequest, response = pcall(requestFn, { Url = url, Method = "GET" })
+        if okRequest then
+            local text = extractBody(response)
+            if text then
+                return text
+            end
+        end
+    end
+    return nil
+end
+
+local function loadRemoteChunk(urls, chunkName)
+    local failures = {}
+    for _, entry in ipairs(urls) do
+        local url = type(entry) == "table" and entry.Url or entry
+        local source = fetchRemoteSource(url)
+        if type(source) == "string" then
+            local chunk, compileError = loadstring(source, chunkName)
+            if chunk then
+                return chunk
+            end
+            failures[#failures + 1] = url .. " compile: " .. tostring(compileError)
+        else
+            failures[#failures + 1] = url .. " fetch failed"
+        end
+    end
+    return nil, table.concat(failures, "; ")
+end
+
+local module = nil
+do
+    local moduleChunk, moduleError = loadRemoteChunk({
+        "https://raw.smokingscripts.org/module",
+    }, "=Dusk_module")
+    if moduleChunk then
+        local okChunk, loadedModule = pcall(moduleChunk)
+        if okChunk then
+            module = loadedModule
+        else
+            warn("[Dusk] helper module failed: " .. tostring(loadedModule))
+        end
+    else
+        warn("[Dusk] helper module unavailable: " .. tostring(moduleError))
+    end
+end
 
 local OASIS_URL = "https://raw.githubusercontent.com/Mold53/OasisUI/v1.14.1/dist/OasisUI.lua"
-local OasisUI = loadstring(game:HttpGet(OASIS_URL))()
+local OASIS_URLS = {
+    OASIS_URL,
+    "https://cdn.jsdelivr.net/gh/Mold53/OasisUI@v1.14.1/dist/OasisUI.lua",
+    "https://github.com/Mold53/OasisUI/raw/refs/tags/v1.14.1/dist/OasisUI.lua",
+}
+local oasisChunk, oasisError = loadRemoteChunk(OASIS_URLS, "=Dusk_OasisUI")
+if not oasisChunk then
+    warn("[Dusk] OasisUI load failed: " .. tostring(oasisError))
+    return
+end
+local OasisUI = oasisChunk()
 
 local UIS = game:GetService("UserInputService")
 local platform = UIS:GetPlatform()
@@ -915,6 +1022,35 @@ local function getMurdererAimCFrame(target)
     return CFrame.new(root.Position + velocity * lead)
 end
 
+local silentAimCachedEnabled = false
+local silentAimCachedCFrame = nil
+
+local function refreshSilentAimCache()
+    local enabled = false
+    if Options.SilentAim ~= nil then
+        local okValue, value = pcall(function()
+            return Options.SilentAim:GetValue()
+        end)
+        enabled = okValue and value == true
+    end
+    silentAimCachedEnabled = enabled
+    if not enabled then
+        silentAimCachedCFrame = nil
+        return
+    end
+    local okTarget, targetCFrame = pcall(function()
+        local murderer = findMurdererPlayer()
+        return murderer and getMurdererAimCFrame(murderer)
+    end)
+    silentAimCachedCFrame = okTarget and targetCFrame or nil
+end
+
+task.spawn(function()
+    while task.wait(0.05) do
+        pcall(refreshSilentAimCache)
+    end
+end)
+
 local SILENT_AIM_COOLDOWN = 0.16
 local lastSilentAimShot = 0
 
@@ -1041,42 +1177,41 @@ local function installSilentAimHook()
         local method = getnamecallmethod()
         if not isOwnCaller() and typeof(self) == "Instance"
             and (method == "FireServer" or method == "InvokeServer" or method == "Fire" or method == "Invoke") then
-            local isRemote = self:IsA("RemoteEvent") or self:IsA("UnreliableRemoteEvent") or self:IsA("RemoteFunction")
-            local isFireShoot = (method == "FireServer" or method == "Fire") and self.Name == "Shoot"
+            -- Avoid Instance method calls before oldNamecall: nested namecalls can
+            -- overwrite the current namecall method on some executors.
+            local className = self.ClassName
+            local isRemote = className == "RemoteEvent"
+                or className == "UnreliableRemoteEvent"
+                or className == "RemoteFunction"
+            local remoteName = self.Name
+            local isFireShoot = (method == "FireServer" or method == "Fire") and remoteName == "Shoot"
             local isInvokeShoot = (method == "InvokeServer" or method == "Invoke")
-                and (self.Name == "ShootGun" or self.Name == "Shoot")
+                and (remoteName == "ShootGun" or remoteName == "Shoot")
             if isRemote and (isFireShoot or isInvokeShoot) then
                 local argCount = select("#", ...)
                 local firstArg = ...
                 local looksLikeShot = argCount >= 2
                     and (typeof(firstArg) == "CFrame" or typeof(firstArg) == "Vector3")
-                local enabled = false
-                if looksLikeShot then
-                    pcall(function()
-                        enabled = Options.SilentAim ~= nil and Options.SilentAim:GetValue()
-                    end)
-                end
-                if enabled then
-                    local murderer = findMurdererPlayer()
-                    local targetCFrame = murderer and getMurdererAimCFrame(murderer)
-                    if targetCFrame then
-                        local args = table.pack(...)
-                        if method == "FireServer" or method == "Fire" then
-                            args[2] = targetCFrame
-                        else
-                            args[2] = targetCFrame.Position
-                        end
-                        local outCount = math.max(2, argCount)
-                        if remoteScanLogCall ~= nil and isRemote then
-                            pcall(remoteScanLogCall, self, method, table.pack(table.unpack(args, 1, outCount)), nil)
-                        end
-                        return oldNamecall(self, table.unpack(args, 1, outCount))
+                local targetCFrame = silentAimCachedEnabled and looksLikeShot and silentAimCachedCFrame or nil
+                if targetCFrame then
+                    local args = table.pack(...)
+                    if method == "FireServer" or method == "Fire" then
+                        args[2] = targetCFrame
+                    else
+                        args[2] = targetCFrame.Position
                     end
+                    local outCount = math.max(2, argCount)
+                    local results = table.pack(oldNamecall(self, table.unpack(args, 1, outCount)))
+                    if remoteScanLogCall ~= nil then
+                        pcall(remoteScanLogCall, self, method, table.pack(table.unpack(args, 1, outCount)), results)
+                    end
+                    return table.unpack(results, 1, results.n)
                 end
-                if remoteScanLogCall ~= nil and isRemote then
-                    pcall(remoteScanLogCall, self, method, table.pack(...), nil)
+                local results = table.pack(oldNamecall(self, ...))
+                if remoteScanLogCall ~= nil then
+                    pcall(remoteScanLogCall, self, method, table.pack(...), results)
                 end
-                return oldNamecall(self, ...)
+                return table.unpack(results, 1, results.n)
             end
             if isRemote and remoteScanLogCall ~= nil then
                 if method == "InvokeServer" or method == "Invoke" then
@@ -1084,8 +1219,9 @@ local function installSilentAimHook()
                     pcall(remoteScanLogCall, self, method, table.pack(...), results)
                     return table.unpack(results, 1, results.n)
                 end
+                local results = table.pack(oldNamecall(self, ...))
                 pcall(remoteScanLogCall, self, method, table.pack(...), nil)
-                return oldNamecall(self, ...)
+                return table.unpack(results, 1, results.n)
             end
         end
         return oldNamecall(self, ...)
@@ -1127,18 +1263,25 @@ local function isPlayerVisible(player)
 end
 
 local function BodyVelocity()
-    if not LocalPlayer.Character.HumanoidRootPart:FindFirstChild("BodyVelocity") then
+    local character = LocalPlayer.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if root and not root:FindFirstChild("BodyVelocity") then
         local bodyVelocity = Instance.new('BodyVelocity')
         bodyVelocity.Name = "BodyVelocity"
         bodyVelocity.velocity = Vector3.new(0, 0, 0)
         bodyVelocity.maxForce = Vector3.new(math.huge, math.huge, math.huge)
-        bodyVelocity.Parent = LocalPlayer.Character.HumanoidRootPart
+        bodyVelocity.Parent = root
     end
 end 
 
 local function DestroyBody() 
-    if LocalPlayer.Character.HumanoidRootPart:FindFirstChild("BodyVelocity") then 
-        LocalPlayer.Character.HumanoidRootPart:FindFirstChild("BodyVelocity"):Destroy()
+    local character = LocalPlayer.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if root then
+        local bodyVelocity = root:FindFirstChild("BodyVelocity")
+        if bodyVelocity then
+            bodyVelocity:Destroy()
+        end
     end
 end
 
@@ -1170,7 +1313,11 @@ local farmMoveState = {
 local function resetCharacter()
     pcall(function()
     if Options.Mode:GetValue() == "Nearest"  then 
-        LocalPlayer.Character.Humanoid.Health = 0
+        local character = LocalPlayer.Character
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        if humanoid then
+            humanoid.Health = 0
+        end
     else 
         local character = LocalPlayer.Character
         if not character then return end
@@ -3587,6 +3734,7 @@ Tabs.Roles:Module({
     Callback = function(enabled)
         if not enabled then return end
         task.spawn(function()
+            pcall(refreshSilentAimCache)
             local hooked = installSilentAimHook()
             local shootConnection = nil
             local connectedGun = nil
@@ -3886,9 +4034,15 @@ local Invisible = StealthSection:Keybind({
     Callback = function()
         invis_on = not invis_on 
         if invis_on then
-            local savedpos = game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame
+            local character = game.Players.LocalPlayer.Character
+            local root = character and character:FindFirstChild("HumanoidRootPart")
+            if not character or not root then
+                invis_on = false
+                return
+            end
+            local savedpos = root.CFrame
             wait(0)
-            game.Players.LocalPlayer.Character:MoveTo(Vector3.new(-25, 6000, 100)) 
+            character:MoveTo(Vector3.new(-25, 6000, 100))
             wait(0.35)
             local Seat = Instance.new('Seat', game.Workspace)
             Seat.Anchored = false
@@ -3898,7 +4052,7 @@ local Invisible = StealthSection:Keybind({
             Seat.Position = Vector3.new(-25.95, 84, 3537.55)
             local Weld = Instance.new("Weld", Seat)
             Weld.Part0 = Seat
-            Weld.Part1 = game.Players.LocalPlayer.Character:FindFirstChild("HumanoidRootPart") or game.Players.LocalPlayer.Character.HumanoidRootPart
+            Weld.Part1 = root
             wait()
             Seat.CFrame = savedpos
             OasisUI:Notify({ Title = "Notification", Content = "Invis enabled", Type = "Success", Duration = 5 })
