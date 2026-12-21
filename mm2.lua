@@ -76,6 +76,7 @@ local UserInputService = Services.UserInputService
 local ReplicatedStorage = Services.ReplicatedStorage
 local RunService = Services.RunService
 local Murderer, Sheriff = nil, nil
+local roles = {}
 local highlightedPlayers = {}
 local currentTween, lastTeleportedCoin = nil, nil
 local bagState = {}
@@ -303,11 +304,108 @@ local function isMobileDevice()
     return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
 end
 
+local ROLE_TOOL_TAGS = {
+    Knife = { "Weapon_Knife", "Knife" },
+    Gun = { "Weapon_Gun", "Gun" },
+}
+
+local function toolMatchesKind(tool, kind)
+    if not tool or not tool:IsA("Tool") then
+        return false
+    end
+    local lower = string.lower(tool.Name)
+    if kind == "Knife" then
+        if lower:find("knife", 1, true) then
+            return true
+        end
+        local events = tool:FindFirstChild("Events")
+        if events and events:FindFirstChild("KnifeStabbed") and events:FindFirstChild("HandleTouched") then
+            return true
+        end
+    elseif kind == "Gun" then
+        if lower:find("gun", 1, true) then
+            return true
+        end
+        local shoot = tool:FindFirstChild("Shoot")
+        if shoot and (shoot:IsA("RemoteEvent") or shoot:IsA("RemoteFunction")) then
+            return true
+        end
+    end
+    local tags = ROLE_TOOL_TAGS[kind]
+    if tags then
+        for _, tag in ipairs(tags) do
+            local ok, tagged = pcall(function()
+                return Services.CollectionService:HasTag(tool, tag)
+            end)
+            if ok and tagged then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function findRoleTool(parent, kind)
+    if not parent then
+        return nil
+    end
+    local ok, children = pcall(function()
+        return parent:GetChildren()
+    end)
+    if not ok or type(children) ~= "table" then
+        return nil
+    end
+    for _, child in ipairs(children) do
+        if child:IsA("Tool") and toolMatchesKind(child, kind) then
+            return child
+        end
+    end
+    return nil
+end
+
+local function getPlayerBackpack(player)
+    if not player then
+        return nil
+    end
+    local ok, backpack = pcall(function()
+        return player:FindFirstChildOfClass("Backpack") or player:FindFirstChild("Backpack")
+    end)
+    if ok then
+        return backpack
+    end
+    return nil
+end
+
+local function playerHasTool(player, kind)
+    if not player then
+        return false
+    end
+    local character = player.Character
+    if character and findRoleTool(character, kind) then
+        return true
+    end
+    local backpack = getPlayerBackpack(player)
+    return backpack ~= nil and findRoleTool(backpack, kind) ~= nil
+end
+
+local function findToolHolder(kind)
+    for _, player in ipairs(Players:GetPlayers()) do
+        if playerHasTool(player, kind) then
+            return player.Name
+        end
+    end
+    return nil
+end
+
 local function Equip(toolName)
     local humanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-    local tool = LocalPlayer.Backpack:FindFirstChild(toolName)
-
-    if humanoid and tool then
+    if not humanoid then
+        return
+    end
+    local kind = string.find(string.lower(tostring(toolName or "")), "knife", 1, true) and "Knife" or "Gun"
+    local backpack = getPlayerBackpack(LocalPlayer)
+    local tool = findRoleTool(backpack, kind)
+    if tool then
         humanoid:EquipTool(tool)
     end
 end
@@ -336,33 +434,284 @@ local function findGunDrop()
     end
 end
 
-local function IsAlive(Player, roles)
-    local role = roles and roles[Player.Name]
-    local char = Player.Character
+local roleSyncState = {
+    module = nil,
+    moduleAt = 0,
+    remoteAt = 0,
+    legacyAt = 0,
+    legacyWarned = false,
+}
 
-    if not role then
+local function extractRoleTable(payload)
+    if type(payload) ~= "table" then
+        return nil
+    end
+    if type(payload.PlayerData) == "table" and payload.PlayerData ~= payload then
+        return payload.PlayerData
+    end
+    return payload
+end
+
+local function roleNameOf(entry)
+    if type(entry) ~= "table" then
+        return nil
+    end
+    local raw = entry.Role
+    if type(raw) ~= "string" then
+        raw = entry.SelectedRole
+    end
+    if type(raw) ~= "string" then
+        return nil
+    end
+    local lower = string.lower(raw)
+    if lower == "murderer" then
+        return "Murderer"
+    elseif lower == "sheriff" then
+        return "Sheriff"
+    elseif lower == "hero" then
+        return "Hero"
+    elseif lower == "innocent" then
+        return "Innocent"
+    end
+    return raw
+end
+
+local function roleDead(entry)
+    if type(entry) ~= "table" then
         return false
     end
-
-    if not role.Killed and not role.Dead then
+    local dead = entry.Dead
+    if dead == true or dead == 1 or dead == "true" then
         return true
     end
+    local killed = entry.Killed
+    return killed == true or killed == 1 or killed == "true"
+end
 
-    if char and char:FindFirstChild("HumanoidCloned") then
-        return true 
+local function normalizeRoleEntry(entry)
+    if type(entry) ~= "table" then
+        return nil
+    end
+    local roleName = roleNameOf(entry)
+    if roleName == nil and entry.Dead == nil and entry.Killed == nil then
+        return nil
+    end
+    if roleName == nil or entry.Role == roleName then
+        return entry
+    end
+    local copy = {}
+    for key, value in pairs(entry) do
+        copy[key] = value
+    end
+    copy.Role = roleName
+    return copy
+end
+
+local function looksLikeRoleTable(payload)
+    local data = extractRoleTable(payload)
+    if type(data) ~= "table" then
+        return false
+    end
+    for name, entry in pairs(data) do
+        if type(name) == "string" and normalizeRoleEntry(entry) ~= nil then
+            return true
+        end
+    end
+    return false
+end
+
+local function mergeRolePayload(payload)
+    local data = extractRoleTable(payload)
+    if type(data) ~= "table" then
+        return false
+    end
+    local merged = false
+    for name, entry in pairs(data) do
+        if type(name) == "string" then
+            local normalized = normalizeRoleEntry(entry)
+            if normalized ~= nil then
+                roles[name] = normalized
+                merged = true
+            end
+        end
+    end
+    return merged
+end
+
+local function getRoundModuleData()
+    local now = os.clock()
+    local state = roleSyncState
+    if state.module then
+        local ok, data = pcall(function()
+            return state.module.PlayerData
+        end)
+        if ok and type(data) == "table" and next(data) ~= nil then
+            return data
+        end
+    end
+    if now - state.moduleAt < 1 then
+        return nil
+    end
+    state.moduleAt = now
+    local modules = ReplicatedStorage:FindFirstChild("Modules")
+    local roundModule = modules and modules:FindFirstChild("CurrentRoundClient")
+    if not roundModule then
+        roundModule = ReplicatedStorage:FindFirstChild("CurrentRoundClient", true)
+    end
+    if not roundModule then
+        return nil
+    end
+    local ok, mod = pcall(require, roundModule)
+    if ok and type(mod) == "table" then
+        state.module = mod
+        local okData, data = pcall(function()
+            return mod.PlayerData
+        end)
+        if okData and type(data) == "table" then
+            return data
+        end
+    end
+    return nil
+end
+
+local function syncRoles()
+    local moduleData = getRoundModuleData()
+    if type(moduleData) == "table" and next(moduleData) ~= nil then
+        local fresh = {}
+        local saw = false
+        for name, entry in pairs(moduleData) do
+            if type(name) == "string" then
+                local normalized = normalizeRoleEntry(entry)
+                if normalized ~= nil then
+                    fresh[name] = normalized
+                    saw = true
+                end
+            end
+        end
+        if saw then
+            roles = fresh
+            return true
+        end
     end
 
-    return false 
+    local now = os.clock()
+    if now - roleSyncState.remoteAt >= 0.75 then
+        roleSyncState.remoteAt = now
+        local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+        local gameplay = remotes and remotes:FindFirstChild("Gameplay")
+        local remote = gameplay and gameplay:FindFirstChild("GetCurrentPlayerData")
+        if remote and remote:IsA("RemoteFunction") then
+            local ok, result = pcall(function()
+                return remote:InvokeServer()
+            end)
+            if ok and type(result) == "table" and mergeRolePayload(result) then
+                return true
+            end
+        end
+    end
+
+    if now - roleSyncState.legacyAt >= 3 and not roleSyncState.legacyWarned then
+        roleSyncState.legacyAt = now
+        local legacy = ReplicatedStorage:FindFirstChild("GetPlayerData", true)
+        if legacy and legacy:IsA("RemoteFunction") then
+            local ok, result = pcall(function()
+                return legacy:InvokeServer()
+            end)
+            if ok and looksLikeRoleTable(result) then
+                if mergeRolePayload(result) then
+                    return true
+                end
+            else
+                roleSyncState.legacyWarned = true
+            end
+        else
+            roleSyncState.legacyWarned = true
+        end
+    end
+    return false
+end
+
+local function resolveMurdererAndSheriff()
+    local murdererName, sheriffName = nil, nil
+    if type(roles) == "table" then
+        for name, entry in pairs(roles) do
+            local roleName = roleNameOf(entry)
+            if roleName ~= nil and not roleDead(entry) then
+                if roleName == "Murderer" and murdererName == nil then
+                    murdererName = name
+                elseif (roleName == "Sheriff" or roleName == "Hero") and sheriffName == nil then
+                    sheriffName = name
+                end
+            end
+        end
+    end
+    if murdererName == nil then
+        murdererName = findToolHolder("Knife")
+    end
+    if sheriffName == nil then
+        sheriffName = findToolHolder("Gun")
+    end
+    Murderer = murdererName
+    Sheriff = sheriffName
+end
+
+local function IsAlive(Player, roleTable)
+    if not Player then
+        return false
+    end
+    local char = Player.Character
+    if not char then
+        return false
+    end
+    local humanoid = char:FindFirstChildOfClass("Humanoid")
+    local cloned = char:FindFirstChild("HumanoidCloned")
+    local entry = nil
+    if type(roleTable) == "table" then
+        entry = roleTable[Player.Name]
+        if type(entry) ~= "table" and type(roleTable.PlayerData) == "table" then
+            entry = roleTable.PlayerData[Player.Name]
+        end
+    end
+    if type(entry) == "table" then
+        if roleDead(entry) then
+            return cloned ~= nil
+        end
+        local roleName = roleNameOf(entry)
+        if roleName ~= nil then
+            if Player:GetAttribute("Alive") == false and (not humanoid or humanoid.Health <= 0) then
+                return cloned ~= nil
+            end
+            if humanoid and humanoid.Health <= 0 and cloned == nil then
+                return false
+            end
+            return true
+        end
+    end
+    if cloned then
+        return true
+    end
+    if playerHasTool(Player, "Knife") or playerHasTool(Player, "Gun") then
+        if not humanoid or humanoid.Health > 0 then
+            return true
+        end
+    end
+    local alive = Player:GetAttribute("Alive")
+    if alive == false then
+        return false
+    end
+    if alive == true then
+        return humanoid == nil or humanoid.Health > 0
+    end
+    return humanoid ~= nil and humanoid.Health > 0
+        and (char:FindFirstChild("HumanoidRootPart") ~= nil or char.PrimaryPart ~= nil)
 end
 
 local function Fetch(itemName)
-    for _, player in ipairs(game.Players:GetPlayers()) do 
-        local backpack = player:FindFirstChildOfClass("Backpack") or player.Backpack
-        if (backpack and backpack:FindFirstChild(itemName)) or (player.Character and player.Character:FindFirstChild(itemName)) then
-            return player.Name
-        end
-    end   
-    return nil 
+    local lower = string.lower(tostring(itemName or ""))
+    if string.find(lower, "knife", 1, true) then
+        return findToolHolder("Knife")
+    end
+    return findToolHolder("Gun")
 end
 
 local function setCharacterAttributes(walkSpeed, jumpPower)
@@ -378,24 +727,32 @@ local function setCharacterAttributes(walkSpeed, jumpPower)
 end
 
 function CoinAttribute(part, CheckCoin)
-    local humanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Humanoid")
+    if not part or not part.Parent then
+        return false
+    end
+    local character = LocalPlayer.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local root = character and (character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart)
+    if not humanoid or not root or humanoid.Health <= 0 then
+        return false
+    end
     local partPosition = part.Position
-    local humanoidPosition = humanoid.Parent.PrimaryPart.Position
-    
+    local humanoidPosition = root.Position
+
     if (partPosition - humanoidPosition).Magnitude <= 4 and shared.Premium then wait()
-        firetouchinterest(part, LocalPlayer.Character:FindFirstChild("HumanoidRootPart"), 1)
+        firetouchinterest(part, root, 1)
         wait(.1)
-        firetouchinterest(part, LocalPlayer.Character:FindFirstChild("HumanoidRootPart"), 0)
+        firetouchinterest(part, root, 0)
         part:Destroy()
     end
     if (partPosition - humanoidPosition).Magnitude <= 2 then wait(.1)
         part.Name = "vertex_collected"
     end
 
-    if part:GetAttribute("Collected") ~= true and CheckCoin then 
+    if part.Parent and part:GetAttribute("Collected") ~= true and CheckCoin then
         return true
     end
-    return false 
+    return false
 end
 
 local function TrackCoinBag()
@@ -480,27 +837,48 @@ local function tween_teleport(TargetFrame, Time, SlowDown, fullywait, coin)
 end
 
 local function findMurdererPlayer()
+    local function aliveTarget(player)
+        if not player or player == LocalPlayer then
+            return nil
+        end
+        if player:GetAttribute("Alive") == false then
+            return nil
+        end
+        local char = player.Character
+        if not char then
+            return nil
+        end
+        local humanoid = char:FindFirstChildOfClass("Humanoid")
+        if humanoid and humanoid.Health <= 0 then
+            return nil
+        end
+        return player
+    end
     if type(roles) == "table" then
-        for _, player in ipairs(game.Players:GetPlayers()) do
+        for _, player in ipairs(Players:GetPlayers()) do
             if player ~= LocalPlayer then
                 local data = roles[player.Name]
-                if data and data.Role == "Murderer" then
-                    return player
+                if type(data) == "table" and roleNameOf(data) == "Murderer"
+                    and not roleDead(data) then
+                    local target = aliveTarget(player)
+                    if target then
+                        return target
+                    end
                 end
             end
         end
     end
     local murdererName = Murderer
     if murdererName and murdererName ~= LocalPlayer.Name then
-        local player = game.Players:FindFirstChild(tostring(murdererName))
-        if player and player ~= LocalPlayer then
+        local player = aliveTarget(Players:FindFirstChild(tostring(murdererName)))
+        if player then
             return player
         end
     end
-    local knifeHolder = Fetch("Knife")
+    local knifeHolder = findToolHolder("Knife")
     if knifeHolder and knifeHolder ~= LocalPlayer.Name then
-        local player = game.Players:FindFirstChild(knifeHolder)
-        if player and player ~= LocalPlayer then
+        local player = aliveTarget(Players:FindFirstChild(knifeHolder))
+        if player then
             return player
         end
     end
@@ -537,52 +915,107 @@ local function getMurdererAimCFrame(target)
     return CFrame.new(root.Position + velocity * lead)
 end
 
+local SILENT_AIM_COOLDOWN = 0.16
+local lastSilentAimShot = 0
+
+local function findShootRemote(gun)
+    if not gun then
+        return nil
+    end
+    local direct = gun:FindFirstChild("Shoot")
+    if direct and (direct:IsA("RemoteEvent") or direct:IsA("UnreliableRemoteEvent") or direct:IsA("RemoteFunction")) then
+        return direct
+    end
+    for _, name in ipairs({ "Shoot", "ShootGun" }) do
+        local found = gun:FindFirstChild(name, true)
+        if found and (found:IsA("RemoteEvent") or found:IsA("UnreliableRemoteEvent") or found:IsA("RemoteFunction")) then
+            return found
+        end
+    end
+    local charFolder = workspace:FindFirstChild(LocalPlayer.Name)
+    local gunModel = charFolder and charFolder:FindFirstChild("Gun")
+    if gunModel then
+        for _, name in ipairs({ "Shoot", "ShootGun" }) do
+            local found = gunModel:FindFirstChild(name, true)
+            if found and (found:IsA("RemoteEvent") or found:IsA("UnreliableRemoteEvent") or found:IsA("RemoteFunction")) then
+                return found
+            end
+        end
+    end
+    return nil
+end
+
+local function getGunOrigin(character, humanoidRootPart)
+    local root = humanoidRootPart or (character and character:FindFirstChild("HumanoidRootPart"))
+    if not root then
+        return nil
+    end
+    local gunRaycast = root:FindFirstChild("GunRaycastAttachment")
+    if gunRaycast then
+        return gunRaycast.WorldCFrame
+    end
+    local gunShoulder = root:FindFirstChild("GunShoulderAttachment")
+    if gunShoulder then
+        return gunShoulder.WorldCFrame
+    end
+    return root.CFrame
+end
+
 function ShootMurderer(forceBlatant)
     local player = LocalPlayer
     local character = player.Character
     if not character then return end
-    local gun = character:FindFirstChild("Gun")
-    if not gun and player:FindFirstChild("Backpack") then
-        gun = player.Backpack:FindFirstChild("Gun")
-    end
-    if not gun then return end
+    local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
+    if not humanoidRootPart then return end
     local murderer = findMurdererPlayer()
     if not murderer then return end
     local targetCFrame = getMurdererAimCFrame(murderer)
     if not targetCFrame then return end
-    local hrp = character:FindFirstChild("HumanoidRootPart")
-    if not hrp then return end
-    local murdererHRP = murderer.Character and murderer.Character:FindFirstChild("HumanoidRootPart")
-    if not murdererHRP then return end
-
-    local origin
-    if forceBlatant == true or (Options.KillM and Options.KillM:GetValue()) then
-        local rootAttachment = murdererHRP:FindFirstChild("RootAttachment")
-        if rootAttachment then
-            origin = rootAttachment.WorldCFrame * CFrame.new(0, 2, 0)
-        else
-            origin = murdererHRP.CFrame
-        end
-    else
-        local gunShoulder = hrp:FindFirstChild("GunShoulderAttachment")
-        if gunShoulder then
-            origin = gunShoulder.WorldCFrame
-        else
-            origin = hrp.CFrame
-        end
+    local now = os.clock()
+    if now - lastSilentAimShot < SILENT_AIM_COOLDOWN then
+        return
     end
+
+    local gun = findRoleTool(character, "Gun")
+    if not gun then
+        Equip("Gun")
+        character = player.Character
+        gun = character and findRoleTool(character, "Gun")
+        humanoidRootPart = character and (character:FindFirstChild("HumanoidRootPart") or humanoidRootPart)
+    end
+    if not gun then return end
 
     local handle = gun:FindFirstChild("Handle")
     local reload = handle and handle:FindFirstChild("Reload")
     if reload and reload.Playing then return end
-    local shootEvent = gun:FindFirstChild("Shoot")
-    if not shootEvent then
-        local charFolder = workspace:FindFirstChild(player.Name)
-        local gunModel = charFolder and charFolder:FindFirstChild("Gun")
-        shootEvent = gunModel and gunModel:FindFirstChild("Shoot")
+
+    local murdererHRP = murderer.Character and murderer.Character:FindFirstChild("HumanoidRootPart")
+    local origin
+    if forceBlatant == true or (Options.KillM and Options.KillM:GetValue()) then
+        local rootAttachment = murdererHRP and murdererHRP:FindFirstChild("RootAttachment")
+        if rootAttachment then
+            origin = rootAttachment.WorldCFrame * CFrame.new(0, 2, 0)
+        elseif murdererHRP then
+            origin = murdererHRP.CFrame
+        else
+            origin = getGunOrigin(character, humanoidRootPart)
+        end
+    else
+        origin = getGunOrigin(character, humanoidRootPart)
     end
-    if shootEvent then
-        shootEvent:FireServer(origin, targetCFrame)
+    if not origin then return end
+    local shootEvent = findShootRemote(gun)
+    if not shootEvent then return end
+    lastSilentAimShot = now
+    local ok = pcall(function()
+        if shootEvent:IsA("RemoteFunction") then
+            shootEvent:InvokeServer(origin, targetCFrame)
+        else
+            shootEvent:FireServer(origin, targetCFrame)
+        end
+    end)
+    if not ok then
+        lastSilentAimShot = now - SILENT_AIM_COOLDOWN
     end
 end
 
@@ -596,47 +1029,75 @@ local function installSilentAimHook()
     if typeof(hookmetamethod) ~= "function" or typeof(getnamecallmethod) ~= "function" then
         return false
     end
-    local ok, original = pcall(function()
-        local oldNamecall
-        oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-            local method = getnamecallmethod()
-            if typeof(self) == "Instance"
-                and (method == "FireServer" or method == "InvokeServer" or method == "Fire" or method == "Invoke") then
-                local isRemote = self:IsA("RemoteEvent") or self:IsA("UnreliableRemoteEvent") or self:IsA("RemoteFunction")
-                if method == "FireServer" and self.Name == "Shoot" then
-                    local enabled = false
+    local function isOwnCaller()
+        if typeof(checkcaller) ~= "function" then
+            return false
+        end
+        local ok, caller = pcall(checkcaller)
+        return ok and caller == true
+    end
+    local oldNamecall
+    local hookFunction = function(self, ...)
+        local method = getnamecallmethod()
+        if not isOwnCaller() and typeof(self) == "Instance"
+            and (method == "FireServer" or method == "InvokeServer" or method == "Fire" or method == "Invoke") then
+            local isRemote = self:IsA("RemoteEvent") or self:IsA("UnreliableRemoteEvent") or self:IsA("RemoteFunction")
+            local isFireShoot = (method == "FireServer" or method == "Fire") and self.Name == "Shoot"
+            local isInvokeShoot = (method == "InvokeServer" or method == "Invoke")
+                and (self.Name == "ShootGun" or self.Name == "Shoot")
+            if isRemote and (isFireShoot or isInvokeShoot) then
+                local argCount = select("#", ...)
+                local firstArg = ...
+                local looksLikeShot = argCount >= 2
+                    and (typeof(firstArg) == "CFrame" or typeof(firstArg) == "Vector3")
+                local enabled = false
+                if looksLikeShot then
                     pcall(function()
                         enabled = Options.SilentAim ~= nil and Options.SilentAim:GetValue()
                     end)
-                    if enabled then
-                        local murderer = findMurdererPlayer()
-                        local targetCFrame = murderer and getMurdererAimCFrame(murderer)
-                        if targetCFrame then
-                            local args = { ... }
+                end
+                if enabled then
+                    local murderer = findMurdererPlayer()
+                    local targetCFrame = murderer and getMurdererAimCFrame(murderer)
+                    if targetCFrame then
+                        local args = table.pack(...)
+                        if method == "FireServer" or method == "Fire" then
                             args[2] = targetCFrame
-                            if remoteScanLogCall ~= nil and isRemote then
-                                pcall(remoteScanLogCall, self, method, table.pack(table.unpack(args, 1, select("#", ...))), nil)
-                            end
-                            return oldNamecall(self, table.unpack(args, 1, select("#", ...)))
+                        else
+                            args[2] = targetCFrame.Position
                         end
+                        local outCount = math.max(2, argCount)
+                        if remoteScanLogCall ~= nil and isRemote then
+                            pcall(remoteScanLogCall, self, method, table.pack(table.unpack(args, 1, outCount)), nil)
+                        end
+                        return oldNamecall(self, table.unpack(args, 1, outCount))
                     end
-                    if remoteScanLogCall ~= nil and isRemote then
-                        pcall(remoteScanLogCall, self, method, table.pack(...), nil)
-                    end
-                    return oldNamecall(self, ...)
                 end
                 if remoteScanLogCall ~= nil and isRemote then
-                    if method == "InvokeServer" or method == "Invoke" then
-                        local results = table.pack(oldNamecall(self, ...))
-                        pcall(remoteScanLogCall, self, method, table.pack(...), results)
-                        return table.unpack(results, 1, results.n)
-                    end
                     pcall(remoteScanLogCall, self, method, table.pack(...), nil)
-                    return oldNamecall(self, ...)
                 end
+                return oldNamecall(self, ...)
             end
-            return oldNamecall(self, ...)
-        end)
+            if isRemote and remoteScanLogCall ~= nil then
+                if method == "InvokeServer" or method == "Invoke" then
+                    local results = table.pack(oldNamecall(self, ...))
+                    pcall(remoteScanLogCall, self, method, table.pack(...), results)
+                    return table.unpack(results, 1, results.n)
+                end
+                pcall(remoteScanLogCall, self, method, table.pack(...), nil)
+                return oldNamecall(self, ...)
+            end
+        end
+        return oldNamecall(self, ...)
+    end
+    if typeof(newcclosure) == "function" then
+        local okWrap, wrapped = pcall(newcclosure, hookFunction)
+        if okWrap and typeof(wrapped) == "function" then
+            hookFunction = wrapped
+        end
+    end
+    local ok, original = pcall(function()
+        oldNamecall = hookmetamethod(game, "__namecall", hookFunction)
         return oldNamecall
     end)
     if ok and typeof(original) == "function" then
@@ -991,27 +1452,45 @@ local function clearXpFullState(character)
 end
 
 local function findSheriffPlayer()
+    local function aliveSheriff(player)
+        if not player or player == LocalPlayer then
+            return nil
+        end
+        local char = player.Character
+        if not char or player:GetAttribute("Alive") == false then
+            return nil
+        end
+        local humanoid = char:FindFirstChildOfClass("Humanoid")
+        if humanoid and humanoid.Health <= 0 then
+            return nil
+        end
+        return player
+    end
     if type(roles) == "table" then
         for _, player in ipairs(game.Players:GetPlayers()) do
             if player ~= LocalPlayer then
                 local data = roles[player.Name]
-                if data and (data.Role == "Sheriff" or data.Role == "Hero") then
-                    return player
+                local roleName = roleNameOf(data)
+                if (roleName == "Sheriff" or roleName == "Hero") and not roleDead(data) then
+                    local target = aliveSheriff(player)
+                    if target then
+                        return target
+                    end
                 end
             end
         end
     end
     local sheriffName = Sheriff
     if sheriffName and sheriffName ~= LocalPlayer.Name then
-        local player = game.Players:FindFirstChild(tostring(sheriffName))
-        if player and player ~= LocalPlayer then
+        local player = aliveSheriff(game.Players:FindFirstChild(tostring(sheriffName)))
+        if player then
             return player
         end
     end
-    local gunHolder = Fetch("Gun")
+    local gunHolder = findToolHolder("Gun")
     if gunHolder and gunHolder ~= LocalPlayer.Name then
-        local player = game.Players:FindFirstChild(gunHolder)
-        if player and player ~= LocalPlayer then
+        local player = aliveSheriff(game.Players:FindFirstChild(gunHolder))
+        if player then
             return player
         end
     end
@@ -1019,13 +1498,7 @@ local function findSheriffPlayer()
 end
 
 local function playerHasGun(player)
-    if not player then
-        return false
-    end
-    local character = player.Character
-    local backpack = player:FindFirstChildOfClass("Backpack") or player.Backpack
-    return (character and character:FindFirstChild("Gun") ~= nil)
-        or (backpack and backpack:FindFirstChild("Gun") ~= nil)
+    return playerHasTool(player, "Gun")
 end
 
 local function equipGun()
@@ -1033,11 +1506,11 @@ local function equipGun()
     if not character then
         return false
     end
-    if character:FindFirstChild("Gun") then
+    if findRoleTool(character, "Gun") then
         return true
     end
-    local backpack = LocalPlayer:FindFirstChildOfClass("Backpack") or LocalPlayer.Backpack
-    local gun = backpack and backpack:FindFirstChild("Gun")
+    local backpack = getPlayerBackpack(LocalPlayer)
+    local gun = findRoleTool(backpack, "Gun")
     if not gun then
         return false
     end
@@ -1045,7 +1518,7 @@ local function equipGun()
     if humanoid then
         pcall(function() humanoid:EquipTool(gun) end)
     end
-    return character:FindFirstChild("Gun") ~= nil
+    return findRoleTool(character, "Gun") ~= nil
 end
 
 local function grabDroppedGun(humanoidRootPart)
@@ -1139,7 +1612,7 @@ local function handleXpBagFull(character, humanoid, humanoidRootPart)
         local sheriffHumanoid = sheriff.Character:FindFirstChildOfClass("Humanoid")
         local sheriffRole = roles and roles[sheriff.Name]
         if sheriffHumanoid and sheriffHumanoid.Health > 0
-            and not (sheriffRole and (sheriffRole.Killed or sheriffRole.Dead)) then
+            and not roleDead(sheriffRole) then
             sheriffAlive = true
         end
     end
@@ -1168,7 +1641,120 @@ local function handleXpBagFull(character, humanoid, humanoidRootPart)
     return true
 end
 
+local coinContainerState = {
+    container = nil,
+    checkedAt = 0,
+}
+
+local function isCoinCollected(coin)
+    if not coin then
+        return true
+    end
+    local collected = coin:GetAttribute("Collected")
+    if collected == true or collected == "true" then
+        return true
+    end
+    local roundEnd = coin:GetAttribute("RoundEnd")
+    if roundEnd == true or roundEnd == "true" then
+        return true
+    end
+    local deleted = coin:GetAttribute("Delete")
+    return deleted == true or deleted == "true"
+end
+
+local function isCoinPart(coin)
+    if not coin or not coin:IsA("BasePart") or not coin.Parent then
+        return false
+    end
+    if coin:GetAttribute("CoinID") ~= nil or coin.Name == "Coin_Server" then
+        return true
+    end
+    local ok, tagged = pcall(function()
+        return Services.CollectionService:HasTag(coin, "ServerCoinPart")
+    end)
+    if ok and tagged then
+        return true
+    end
+    return false
+end
+
+local function getCoinContainer()
+    local state = coinContainerState
+    if state.container and state.container.Parent then
+        return state.container
+    end
+    local now = os.clock()
+    if now - state.checkedAt < 1 then
+        return nil
+    end
+    state.checkedAt = now
+    state.container = nil
+    local direct = workspace:FindFirstChild("CoinContainer")
+    if direct then
+        state.container = direct
+        return direct
+    end
+    for _, child in ipairs(workspace:GetChildren()) do
+        if child:IsA("Model") or child:IsA("Folder") then
+            local hit = child:FindFirstChild("CoinContainer")
+            if hit then
+                state.container = hit
+                return hit
+            end
+        end
+    end
+    local ok, maps = pcall(function()
+        return Services.CollectionService:GetTagged("CurrentMap")
+    end)
+    if ok and type(maps) == "table" then
+        for _, map in ipairs(maps) do
+            if typeof(map) == "Instance" then
+                local hit = map:FindFirstChild("CoinContainer", true)
+                if hit then
+                    state.container = hit
+                    return hit
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function getCoinParts()
+    local coins, seen = {}, {}
+    local function add(coin)
+        if not coin or seen[coin] then
+            return
+        end
+        seen[coin] = true
+        if isCoinPart(coin) and not isCoinCollected(coin) then
+            coins[#coins + 1] = coin
+        end
+    end
+    local container = getCoinContainer()
+    if container then
+        for _, child in ipairs(container:GetChildren()) do
+            add(child)
+        end
+    end
+    local ok, tagged = pcall(function()
+        return Services.CollectionService:GetTagged("ServerCoinPart")
+    end)
+    if ok and type(tagged) == "table" then
+        for _, coin in ipairs(tagged) do
+            add(coin)
+        end
+    end
+    return coins
+end
+
 local function findCoin(humanoidRootPart, mode)
+    if not humanoidRootPart or not humanoidRootPart.Parent then
+        return nil
+    end
+    if not IsAlive(LocalPlayer, roles) then
+        return nil
+    end
     local closestCoin = nil
     local minimum_distance = math.huge
     local validCoins = {}
@@ -1178,28 +1764,26 @@ local function findCoin(humanoidRootPart, mode)
     local murdererPosition = getSafeMurdererPosition()
     local now = os.clock()
 
-    for _, v in pairs(TargetModel("CoinContainer"):GetChildren()) do
-        if CoinAttribute(v, true) and v.Name == "Coin_Server" and v:FindFirstChild("TouchInterest") and IsAlive(LocalPlayer, roles) then
-            local visual = v:FindFirstChild("CoinVisual")
-            local partPosition = safeMode and v:IsA("BasePart") and v.Position or (visual and visual.Position)
-            local coolingDown = safeMode and (safeCoinCooldowns[v] or 0) > now
-            if partPosition and not coolingDown
-                and (not safeMode or safeCoinPosition(partPosition, myPosition, murdererPosition)) then
-                local distance = (myPosition - partPosition).Magnitude
-                local murdererDistance = murdererPosition and (partPosition - murdererPosition).Magnitude or math.huge
+    for _, v in ipairs(getCoinParts()) do
+        local visual = v:FindFirstChild("CoinVisual")
+        local partPosition = getCoinPosition(v) or (visual and visual.Position)
+        local coolingDown = safeMode and (safeCoinCooldowns[v] or 0) > now
+        if partPosition and not coolingDown
+            and (not safeMode or safeCoinPosition(partPosition, myPosition, murdererPosition)) then
+            local distance = (myPosition - partPosition).Magnitude
+            local murdererDistance = murdererPosition and (partPosition - murdererPosition).Magnitude or math.huge
 
-                if murdererDistance >= 25 then
-                    table.insert(farCoins, v)
-                end
+            if murdererDistance >= 25 then
+                table.insert(farCoins, v)
+            end
 
-                if distance <= 50 then
-                    table.insert(validCoins, v)
-                end
+            if distance <= 50 then
+                table.insert(validCoins, v)
+            end
 
-                if distance < minimum_distance then
-                    minimum_distance = distance
-                    closestCoin = v
-                end
+            if distance < minimum_distance then
+                minimum_distance = distance
+                closestCoin = v
             end
         end
     end
@@ -1376,8 +1960,14 @@ local function safeFarmTravel(destination, humanoidRootPart, moveSpeed, safeOrie
 end
 
 local function teleportToCoin(targetCoin, humanoidRootPart)
-    local visual = targetCoin:FindFirstChild("CoinVisual")
-    local targetPosition = visual and visual.Position
+    if not targetCoin or not targetCoin.Parent then
+        return
+    end
+    local targetPosition = getCoinPosition(targetCoin)
+    if not targetPosition then
+        local visual = targetCoin:FindFirstChild("CoinVisual")
+        targetPosition = visual and visual.Position
+    end
     if not targetPosition then
         return
     end
@@ -1409,15 +1999,17 @@ local function teleportToCoin(targetCoin, humanoidRootPart)
 end
 
 local function AutoFarm()
-    local success, result = pcall(function()
+    pcall(function()
         local character = LocalPlayer.Character
-        local humanoid = character:FindFirstChild('Humanoid')
-        local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
-        local safeMode = Options.SafeFarm ~= nil and Options.SafeFarm:GetValue()
-
         if not character then
             return
         end
+        local humanoid = character:FindFirstChildOfClass("Humanoid")
+        local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
+        if not humanoidRootPart then
+            return
+        end
+        local safeMode = Options.SafeFarm ~= nil and Options.SafeFarm:GetValue()
         if xpFullState.character ~= character then
             clearXpFullState(character)
         end
@@ -1429,19 +2021,21 @@ local function AutoFarm()
             restoreSafeFarm()
         end
 
-        if not Murderer and not findMurdererPlayer() then 
+        if not Murderer and not findMurdererPlayer() then
             if safeFarmState.active then
                 restoreSafeFarm()
             end
-            DestroyBody() 
-            return
+            DestroyBody()
+            if #getCoinParts() == 0 then
+                return
+            end
         end
 
-        if safeMode and humanoid and humanoidRootPart and humanoid.Health > 0 and IsAlive(LocalPlayer, roles) then
+        if safeMode and humanoid and humanoid.Health > 0 and IsAlive(LocalPlayer, roles) then
             applySafeFarm(character, humanoid, humanoidRootPart)
         end
 
-        if TrackCoinBag() and humanoidRootPart and humanoid.Health > 0 and IsAlive(LocalPlayer, roles) and ((not Options.KillAll:GetValue() and not Options.KillM:GetValue() and not Options.AutoShoot:GetValue()) or (Murderer ~= LocalPlayer.Name and Sheriff ~= LocalPlayer.Name)) then
+        if TrackCoinBag() and humanoid and humanoid.Health > 0 and IsAlive(LocalPlayer, roles) and ((not Options.KillAll:GetValue() and not Options.KillM:GetValue() and not Options.AutoShoot:GetValue()) or (Murderer ~= LocalPlayer.Name and Sheriff ~= LocalPlayer.Name)) then
             if Options.Mode:GetValue() == "Nearest + XP Farm" then
                 if handleXpBagFull(character, humanoid, humanoidRootPart) then
                     return
@@ -1516,31 +2110,36 @@ local function AutoFarm()
 end
 
 local function ManageHighlights()
-    for _, player in pairs(Services.Players:GetPlayers()) do
+    for _, player in ipairs(Services.Players:GetPlayers()) do
         if player ~= LocalPlayer then
-            if player.Character then
-                local highlight = player.Character:FindFirstChild("Highlight")
-
+            local character = player.Character
+            if character then
+                local highlight = character:FindFirstChild("Highlight")
                 if not highlight then
-                    highlight = Instance.new("Highlight", player.Character)
-                    highlightedPlayers[player] = highlight
+                    highlight = Instance.new("Highlight")
+                    highlight.Name = "Highlight"
+                    highlight.Parent = character
                 end
+                highlightedPlayers[player] = highlight
+
+                highlight.Enabled = true
+                pcall(function() highlight.Adornee = character end)
+                highlight.FillTransparency = 0.45
+                highlight.OutlineTransparency = 0
+                highlight.OutlineColor = Color3.fromRGB(255, 255, 255)
+                pcall(function() highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop end)
 
                 if IsAlive(player, roles) then
-                    local role = roles[player.Name]
-                    if role then
-                        if role.Role == "Murderer" then
-                            highlight.FillColor = Color3.fromRGB(225, 0, 0)
-                        elseif role.Role == "Sheriff" or role.Role == "Hero" then
-                            highlight.FillColor = Color3.fromRGB(0, 0, 225)
-                        else
-                            highlight.FillColor = Color3.fromRGB(76, 215, 134)
-                        end
+                    local roleName = roleNameOf(roles and roles[player.Name])
+                    if roleName == "Murderer" then
+                        highlight.FillColor = Color3.fromRGB(225, 0, 0)
+                    elseif roleName == "Sheriff" or roleName == "Hero" then
+                        highlight.FillColor = Color3.fromRGB(0, 90, 255)
                     else
                         highlight.FillColor = Color3.fromRGB(76, 215, 134)
                     end
                 else
-                    highlight.FillColor = Color3.fromRGB(255, 255, 255)
+                    highlight.FillColor = Color3.fromRGB(160, 160, 160)
                 end
             else
                 local highlight = highlightedPlayers[player]
@@ -2994,7 +3593,7 @@ Tabs.Roles:Module({
 
             repeat task.wait()
                 local character = LocalPlayer.Character
-                local gun = character and character:FindFirstChild("Gun")
+                local gun = findRoleTool(character, "Gun")
                 if not hooked then
                     if connectedGun ~= gun then
                         if shootConnection then
@@ -3007,7 +3606,7 @@ Tabs.Roles:Module({
                         local ok, connection = pcall(function()
                             return gun.Activated:Connect(function()
                                 if not Options.SilentAim:GetValue() then return end
-                                ShootMurderer()
+                                pcall(function() ShootMurderer() end)
                             end)
                         end)
                         if ok then
@@ -3082,7 +3681,6 @@ BindingsSection:Keybind({
     Mode = "Toggle",
     Callback = function(state)
         pcall(function()
-            warn("SEX")
             Equip("Gun")
             ShootMurderer()
         end)
@@ -3522,7 +4120,7 @@ spawn(function()
 end)
 
 
-if not success then
+if typeof(hookmetamethod) ~= "function" or typeof(getnamecallmethod) ~= "function" then
     OasisUI:Notify({ Title = "Notification", Content = "Silent Aim is not supported", Type = "Warning", Duration = 5 })
 end
 
@@ -3541,10 +4139,9 @@ coroutine.wrap(function()
 			shared.speed = nil
             return
         end
-        local success, err = pcall(function()
-            Murderer = Fetch("Knife")
-            Sheriff = Fetch("Gun")
-            roles = Services.ReplicatedStorage:FindFirstChild("GetPlayerData", true):InvokeServer()
+        pcall(function()
+            syncRoles()
+            resolveMurdererAndSheriff()
         end)
     end
 end)()
