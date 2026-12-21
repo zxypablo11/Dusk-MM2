@@ -6322,6 +6322,306 @@ do
         Content = "Enable Live Remote Logger to capture calls.",
     })
 
+    local ProbeSection = Tabs.Remotes:Section({
+        Title = "Remote Probe",
+        Description = "Tries common argument patterns on remotes and prints return values or errors. Action probes fire real remotes, so they are rate limited and stop on disconnect.",
+        Icon = "terminal",
+    })
+
+    local remoteProbeLabel = ProbeSection:Paragraph({
+        Title = "Probe Results",
+        Content = "No probe run yet.",
+    })
+
+    local probeState = {
+        runId = 0,
+        running = false,
+        lines = {},
+    }
+
+    local function setProbeLines(lines)
+        probeState.lines = lines
+        pcall(function()
+            remoteProbeLabel:SetContent(table.concat(lines, "\n"))
+        end)
+    end
+
+    local function applyProbeLines()
+        setProbeLines(probeState.lines)
+    end
+
+    local function addProbeLine(line)
+        probeState.lines[#probeState.lines + 1] = line
+        if #probeState.lines > 160 then
+            table.remove(probeState.lines, 1)
+        end
+        applyProbeLines()
+    end
+
+    local function invokeRemoteWithTimeout(remote, argsPack, timeout)
+        timeout = timeout or 3
+        local result = { done = false }
+        task.spawn(function()
+            local packed = table.pack(pcall(function()
+                return remote:InvokeServer(table.unpack(argsPack, 1, argsPack.n or 0))
+            end))
+            result.done = true
+            if packed[1] then
+                result.ok = true
+                result.pack = table.pack(table.unpack(packed, 2, packed.n))
+            else
+                result.ok = false
+                result.error = packed[2]
+            end
+        end)
+        local started = os.clock()
+        while not result.done and os.clock() - started < timeout do
+            task.wait(0.05)
+        end
+        return result
+    end
+
+    local function makeArgsPack(list)
+        local pack = { n = #list }
+        for index = 1, #list do
+            pack[index] = list[index]
+        end
+        return pack
+    end
+
+    local function formatProbeReturn(pack)
+        if not pack or pack.n == nil or pack.n == 0 then
+            return "(no return)"
+        end
+        return formatRemotePack(pack)
+    end
+
+    local function buildProbeTemplates(full)
+        local playerName = LocalPlayer.Name
+        if not full then
+            return {
+                { "no args", {} },
+                { "name", { playerName } },
+            }
+        end
+        return {
+            { "no args", {} },
+            { "name", { playerName } },
+            { "name, 1", { playerName, 1 } },
+            { "name, 600", { playerName, 600 } },
+            { "1", { 1 } },
+            { "600", { 600 } },
+            { "true", { true } },
+            { "name, true", { playerName, true } },
+            { "name, 1, true", { playerName, 1, true } },
+        }
+    end
+
+    local function probeOneRemote(remote, templates, delayBetween, runId)
+        if not remote or not remote.Parent then
+            addProbeLine("Remote no longer exists: " .. tostring(remote))
+            return
+        end
+        local isFunction = remote:IsA("RemoteFunction")
+        for _, template in ipairs(templates) do
+            if probeState.runId ~= runId then
+                return
+            end
+            local argsPack = makeArgsPack(template.args)
+            local argsText = formatRemotePack(argsPack)
+            local head = remote:GetFullName() .. "(" .. argsText .. ")"
+            if isFunction then
+                local result = invokeRemoteWithTimeout(remote, argsPack, 3)
+                if not result.done then
+                    addProbeLine(head .. " -> TIMEOUT")
+                elseif result.ok then
+                    addProbeLine(head .. " -> " .. formatProbeReturn(result.pack))
+                else
+                    addProbeLine(head .. " -> ERROR " .. tostring(result.error))
+                end
+            else
+                local ok, fireError = pcall(function()
+                    remote:FireServer(table.unpack(argsPack, 1, argsPack.n or 0))
+                end)
+                addProbeLine(head .. " -> " .. (ok and "fired" or ("ERR " .. tostring(fireError))))
+            end
+            task.wait(delayBetween or 0.8)
+            if probeState.runId ~= runId then
+                return
+            end
+            local reason = getDisconnectReason and getDisconnectReason()
+            if reason then
+                addProbeLine("Disconnect detected (" .. tostring(reason) .. "), probe stopped.")
+                probeState.runId += 1
+                return
+            end
+        end
+    end
+
+    local function startProbeRun(title, targets, templateBuilder, delayBetween, runId)
+        task.spawn(function()
+            for _, target in ipairs(targets) do
+                if probeState.runId ~= runId then
+                    break
+                end
+                local remote = typeof(target) == "Instance" and target or target.instance
+                if remote and remote.Parent then
+                    probeOneRemote(remote, templateBuilder(remote), delayBetween, runId)
+                end
+            end
+            if probeState.runId == runId then
+                addProbeLine("Probe finished: " .. title)
+                probeState.running = false
+            end
+        end)
+    end
+
+    local PROBE_READ_PREFIXES = { "Get", "Check", "Am", "Has", "Is", "Can", "Search", "Fetch" }
+
+    local PROBE_ACTION_NAMES = {
+        BuyBattlePassTiers = true,
+        BuyBattlePassFinalReward = true,
+        ClaimBattlePassReward = true,
+        ClaimGiftReward = true,
+        ClaimTrackReward = true,
+        GiveXP = true,
+        Prestige = true,
+        LevelUp = true,
+        GetCoin = true,
+        CoinCollected = true,
+        CoinsStarted = true,
+        SpecialXPEvent = true,
+        GiveWeapon = true,
+        EliminatePlayer = true,
+        KillEvent = true,
+        ActivatePerk = true,
+        ChangeTarget = true,
+        ChangeProfileData = true,
+        UpdateLeaderboard = true,
+        OpenCrate = true,
+        Buy = true,
+        GetElite = true,
+        GetPack = true,
+        GetRadio = true,
+        RedeemCode = true,
+        Craft = true,
+        Recycle = true,
+        Salvage = true,
+        RequestCraft = true,
+        Admin = true,
+        SetMurderer = true,
+        SetSheriff = true,
+        SetMap = true,
+    }
+
+    local function beginProbe(title)
+        probeState.runId += 1
+        local runId = probeState.runId
+        probeState.running = true
+        probeState.lines = {}
+        addProbeLine("Probe started: " .. title)
+        return runId
+    end
+
+    ProbeSection:Button({
+        Title = "Probe Selected Remote",
+        Description = "Tries 9 common argument patterns on the selected remote.",
+        Icon = "play",
+        Style = "Primary",
+        Callback = function()
+            local remote = getSelectedRemote()
+            if not remote then return end
+            local runId = beginProbe(remote:GetFullName())
+            startProbeRun(remote:GetFullName(), { remote }, function() return buildProbeTemplates(true) end, 0.8, runId)
+        end,
+    })
+
+    ProbeSection:Button({
+        Title = "Probe Getter Functions",
+        Description = "Invokes every scanned Get/Check/Is/Has/Can/Search RemoteFunction with no args and with your name.",
+        Icon = "search",
+        Style = "Default",
+        Callback = function()
+            local targets = {}
+            for _, entry in ipairs(remoteScanState.remotes) do
+                if entry.className == "RemoteFunction" then
+                    for _, prefix in ipairs(PROBE_READ_PREFIXES) do
+                        if string.sub(entry.name, 1, #prefix) == prefix then
+                            targets[#targets + 1] = entry
+                            break
+                        end
+                    end
+                end
+            end
+            if #targets == 0 then
+                addProbeLine("No getter functions found. Press Scan Remotes first.")
+                return
+            end
+            local runId = beginProbe("getter functions (" .. tostring(#targets) .. ")")
+            startProbeRun("getter functions", targets, function() return buildProbeTemplates(false) end, 0.4, runId)
+        end,
+    })
+
+    ProbeSection:Button({
+        Title = "Probe Battlepass/Coin Remotes",
+        Description = "Fires/invokes Battlepass, XP, Coin, Claim and related remotes with no args, name, 1, 600 and name,1,true.",
+        Icon = "zap",
+        Style = "Primary",
+        Callback = function()
+            local targets = {}
+            for _, entry in ipairs(remoteScanState.remotes) do
+                if PROBE_ACTION_NAMES[entry.name] then
+                    targets[#targets + 1] = entry
+                end
+            end
+            if #targets == 0 then
+                addProbeLine("No Battlepass/Coin remotes found. Press Scan Remotes first.")
+                return
+            end
+            local runId = beginProbe("battlepass/coin remotes (" .. tostring(#targets) .. ")")
+            local actionTemplates = {
+                { "no args", {} },
+                { "name", { LocalPlayer.Name } },
+                { "1", { 1 } },
+                { "600", { 600 } },
+                { "name, 1, true", { LocalPlayer.Name, 1, true } },
+            }
+            startProbeRun("battlepass/coin remotes", targets, function() return actionTemplates end, 0.9, runId)
+        end,
+    })
+
+    ProbeSection:Button({
+        Title = "Stop Probe",
+        Icon = "square",
+        Style = "Default",
+        Callback = function()
+            probeState.runId += 1
+            probeState.running = false
+            addProbeLine("Probe stopped.")
+        end,
+    })
+
+    ProbeSection:Button({
+        Title = "Copy Probe Results",
+        Icon = "copy",
+        Style = "Default",
+        Callback = function()
+            local text = table.concat(probeState.lines, "\n")
+            local ok = false
+            if type(setclipboard) == "function" then
+                ok = pcall(setclipboard, text)
+            end
+            if not ok then
+                local genv
+                local okEnv = pcall(function() genv = type(getgenv) == "function" and getgenv() or nil end)
+                if okEnv and type(genv) == "table" and type(rawget(genv, "setclipboard")) == "function" then
+                    ok = pcall(rawget(genv, "setclipboard"), text)
+                end
+            end
+            addProbeLine(ok and "Copied probe results." or "Clipboard is not available.")
+        end,
+    })
+
     local remoteRefreshPending = false
 
     refreshRemoteDisplay = function()
