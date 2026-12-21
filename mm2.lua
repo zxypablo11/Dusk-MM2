@@ -448,6 +448,11 @@ local function tween_teleport(TargetFrame, Time, SlowDown, fullywait, coin)
 
         currentTween = move
         move:Play()
+        move.Completed:Connect(function()
+            if currentTween == move then
+                currentTween = nil
+            end
+        end)
 
         if fullywait == true then 
             repeat
@@ -456,9 +461,11 @@ local function tween_teleport(TargetFrame, Time, SlowDown, fullywait, coin)
             until not CoinAttribute(coin, true)
                or TrackCoinBag()
                or not IsAlive(LocalPlayer, roles)
+               or currentTween ~= move
+            if currentTween == move then
+                currentTween = nil
+            end
         end
-
-        currentTween = nil
     end
 end
 
@@ -676,7 +683,7 @@ local flingTarget
 
 local SAFE_FARM_COIN_RADIUS = 35
 local SAFE_FARM_PATH_RADIUS = 28
-local SAFE_FARM_UNDER_OFFSET = 3.6
+local SAFE_FARM_UNDER_OFFSET = 6
 
 local safeFarmState = {
     active = false,
@@ -688,6 +695,44 @@ local safeFarmState = {
     jumpPower = nil,
     jumpHeight = nil,
 }
+
+local safeCoinCooldowns = setmetatable({}, { __mode = "k" })
+local safeTouchState = {
+    coin = nil,
+    root = nil,
+    arrivedAt = nil,
+    nextTouchAt = 0,
+    attempts = 0,
+    contactCoin = nil,
+    contactEndsAt = 0,
+}
+
+local function getCoinPosition(coin)
+    if not coin then
+        return nil
+    end
+    if coin:IsA("BasePart") then
+        return coin.Position
+    end
+    local visual = coin:FindFirstChild("CoinVisual")
+    return visual and visual.Position or nil
+end
+
+local function resetSafeTouchState()
+    local contact = safeTouchState.contactCoin
+    local root = safeTouchState.root
+    if contact and root and contact.Parent and root.Parent
+        and contact:GetAttribute("Collected") ~= true and typeof(firetouchinterest) == "function" then
+        pcall(firetouchinterest, root, contact, 1)
+    end
+    safeTouchState.coin = nil
+    safeTouchState.root = nil
+    safeTouchState.arrivedAt = nil
+    safeTouchState.nextTouchAt = 0
+    safeTouchState.attempts = 0
+    safeTouchState.contactCoin = nil
+    safeTouchState.contactEndsAt = 0
+end
 
 local function horizontalDistance(a, b)
     return Vector3.new(a.X - b.X, 0, a.Z - b.Z).Magnitude
@@ -768,6 +813,8 @@ local function restoreSafeFarm()
             end
         end
     end
+    resetSafeTouchState()
+    table.clear(safeCoinCooldowns)
     clearSafeFarmState()
     lastTeleportedCoin = nil
 end
@@ -798,30 +845,65 @@ local function applySafeFarm(character, humanoid, root)
     pcall(function() humanoid.AutoRotate = false end)
 end
 
-local function safeCollectCoin(coin, humanoidRootPart)
+local function safeCollectCoin(coin, humanoidRootPart, now)
     if not coin or not coin.Parent then
-        return
-    end
-    local visual = coin:FindFirstChild("CoinVisual")
-    if not visual then
-        return
-    end
-    if (visual.Position - humanoidRootPart.Position).Magnitude > 4.2 then
-        return
+        resetSafeTouchState()
+        return false
     end
     if coin:GetAttribute("Collected") == true then
-        return
+        resetSafeTouchState()
+        return false
     end
-    if typeof(firetouchinterest) == "function" then
-        pcall(function()
-            firetouchinterest(coin, humanoidRootPart, 1)
-            task.wait(0.08)
-            firetouchinterest(coin, humanoidRootPart, 0)
-        end)
+    local coinPosition = getCoinPosition(coin)
+    if not coinPosition then
+        return false
     end
-    pcall(function()
-        coin.Name = "vertex_collected"
-    end)
+    if safeTouchState.coin ~= coin or safeTouchState.root ~= humanoidRootPart then
+        resetSafeTouchState()
+        safeTouchState.coin = coin
+        safeTouchState.root = humanoidRootPart
+    end
+    if safeTouchState.contactCoin then
+        if now >= safeTouchState.contactEndsAt then
+            if safeTouchState.contactCoin.Parent and typeof(firetouchinterest) == "function" then
+                pcall(firetouchinterest, humanoidRootPart, safeTouchState.contactCoin, 1)
+            end
+            safeTouchState.contactCoin = nil
+            safeTouchState.contactEndsAt = 0
+        end
+        return false
+    end
+    local destination = Vector3.new(
+        coinPosition.X,
+        coinPosition.Y - SAFE_FARM_UNDER_OFFSET,
+        coinPosition.Z
+    )
+    local rootPosition = humanoidRootPart.Position
+    local distanceToDestination = (destination - rootPosition).Magnitude
+    local distanceToCoin = (coinPosition - rootPosition).Magnitude
+    if distanceToDestination <= 1.2 or distanceToCoin <= 7 then
+        if not safeTouchState.arrivedAt then
+            safeTouchState.arrivedAt = now
+            safeTouchState.attempts = 0
+            safeTouchState.nextTouchAt = now + 0.15
+        end
+        if now >= safeTouchState.nextTouchAt and safeTouchState.attempts < 3 then
+            safeTouchState.attempts += 1
+            safeTouchState.nextTouchAt = now + 0.4
+            if typeof(firetouchinterest) == "function" and humanoidRootPart.Parent and coin.Parent then
+                local ok = pcall(firetouchinterest, humanoidRootPart, coin, 0)
+                if ok then
+                    safeTouchState.contactCoin = coin
+                    safeTouchState.contactEndsAt = now + 0.06
+                end
+            end
+        elseif safeTouchState.attempts >= 3 and now - safeTouchState.arrivedAt > 1.8 then
+            safeCoinCooldowns[coin] = now + 8
+            resetSafeTouchState()
+            return false
+        end
+    end
+    return false
 end
 
 local xpFullState = {
@@ -1032,12 +1114,15 @@ local function findCoin(humanoidRootPart, mode)
     local safeMode = Options.SafeFarm ~= nil and Options.SafeFarm:GetValue()
     local myPosition = humanoidRootPart.Position
     local murdererPosition = getSafeMurdererPosition()
+    local now = os.clock()
 
     for _, v in pairs(TargetModel("CoinContainer"):GetChildren()) do
         if CoinAttribute(v, true) and v.Name == "Coin_Server" and v:FindFirstChild("TouchInterest") and IsAlive(LocalPlayer, roles) then
             local visual = v:FindFirstChild("CoinVisual")
-            local partPosition = visual and visual.Position
-            if partPosition and (not safeMode or safeCoinPosition(partPosition, myPosition, murdererPosition)) then
+            local partPosition = safeMode and v:IsA("BasePart") and v.Position or (visual and visual.Position)
+            local coolingDown = safeMode and (safeCoinCooldowns[v] or 0) > now
+            if partPosition and not coolingDown
+                and (not safeMode or safeCoinPosition(partPosition, myPosition, murdererPosition)) then
                 local distance = (myPosition - partPosition).Magnitude
                 local murdererDistance = murdererPosition and (partPosition - murdererPosition).Magnitude or math.huge
 
@@ -1088,10 +1173,12 @@ local function teleportToCoin(targetCoin, humanoidRootPart)
 
     if Options.SafeFarm ~= nil and Options.SafeFarm:GetValue() then
         if not TrackCoinBag() and CoinAttribute(targetCoin, true) then
+            local coinPosition = getCoinPosition(targetCoin) or targetPosition
+            resetSafeTouchState()
             local safeCFrame = CFrame.new(
-                targetPosition.X,
-                targetPosition.Y - SAFE_FARM_UNDER_OFFSET,
-                targetPosition.Z
+                coinPosition.X,
+                coinPosition.Y - SAFE_FARM_UNDER_OFFSET,
+                coinPosition.Z
             ) * CFrame.Angles(-math.pi / 2, 0, 0)
             tween_teleport(safeCFrame, 70, false, false)
         end
@@ -1170,19 +1257,35 @@ local function AutoFarm()
 
         if Options.AutoFarm:GetValue() and IsAlive(LocalPlayer, roles) and humanoidRootPart then 
             if safeMode then
+                local now = os.clock()
                 local murdererPosition = getSafeMurdererPosition()
+                if lastTeleportedCoin and (not lastTeleportedCoin.Parent
+                    or lastTeleportedCoin:GetAttribute("Collected") == true) then
+                    resetSafeTouchState()
+                    lastTeleportedCoin = nil
+                end
                 if murdererPosition and lastTeleportedCoin and lastTeleportedCoin.Parent then
-                    local visual = lastTeleportedCoin:FindFirstChild("CoinVisual")
-                    if visual and not safeCoinPosition(visual.Position, humanoidRootPart.Position, murdererPosition) then
+                    local coinPosition = getCoinPosition(lastTeleportedCoin)
+                    if coinPosition and not safeCoinPosition(coinPosition, humanoidRootPart.Position, murdererPosition) then
                         if currentTween then
                             pcall(function() currentTween:Cancel() end)
                             currentTween = nil
                         end
+                        resetSafeTouchState()
                         lastTeleportedCoin = nil
                     end
                 end
                 if lastTeleportedCoin and lastTeleportedCoin.Parent then
-                    safeCollectCoin(lastTeleportedCoin, humanoidRootPart)
+                    safeCollectCoin(lastTeleportedCoin, humanoidRootPart, now)
+                    if lastTeleportedCoin and lastTeleportedCoin.Parent
+                        and (safeCoinCooldowns[lastTeleportedCoin] or 0) > now then
+                        if currentTween then
+                            pcall(function() currentTween:Cancel() end)
+                            currentTween = nil
+                        end
+                        resetSafeTouchState()
+                        lastTeleportedCoin = nil
+                    end
                 elseif lastTeleportedCoin then
                     lastTeleportedCoin = nil
                 end

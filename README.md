@@ -36,3 +36,5 @@ Fling now uses the Smoking Scripts module:fling (same call as Vertex) and wraps 
 Auto Farm Safe Mode (SafeFarm): lies under the map with PlatformStand, teleports to coins from below, filters out coins near the murderer and paths crossing the murderer, cancels unsafe tweens and restores the player on exit.
 
 XP Farm full-bag flow: when the coin bag is full in Nearest + XP Farm, it checks whether the sheriff is alive and whether a gun is available, flings a living sheriff, grabs the dropped gun, then fires the blatant murderer shot for the bonus XP.
+
+Safe Mode coin pickup now uses the CandyFarm-style 6 stud underfloor depth with repeated root->coin firetouchinterest attempts (0 then 1 after 0.06s), waits for the server to collect, and only then cools the coin down instead of renaming it away immediately.
