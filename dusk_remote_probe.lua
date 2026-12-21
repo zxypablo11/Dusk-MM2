@@ -416,6 +416,99 @@ local function invokeWithTimeout(remote, argsPack, timeout)
     return result
 end
 
+local STAT_FIELD_WORDS = {
+    "xp",
+    "level",
+    "prestige",
+    "coin",
+    "cash",
+    "gem",
+    "token",
+    "battlepass",
+    "tier",
+    "season",
+    "elite",
+    "reward",
+    "playtime",
+}
+
+local STAT_TABLE_WORDS = { "profile", "stats", "data", "battlepass", "progress", "level", "xp" }
+
+local function isStatFieldKey(name)
+    local lower = string.lower(tostring(name or ""))
+    for _, word in ipairs(STAT_FIELD_WORDS) do
+        if string.find(lower, word, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+local function isStatTableKey(name)
+    local lower = string.lower(tostring(name or ""))
+    for _, word in ipairs(STAT_TABLE_WORDS) do
+        if string.find(lower, word, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+local function collectStatFields(value, prefix, out, depth, seen)
+    if type(value) ~= "table" or depth > 2 or #out >= 24 then
+        return
+    end
+    if seen[value] then
+        return
+    end
+    seen[value] = true
+    for key, item in pairs(value) do
+        if #out >= 24 then
+            return
+        end
+        local keyText = tostring(key)
+        local path = prefix ~= "" and (prefix .. "." .. keyText) or keyText
+        if type(item) == "table" then
+            if depth < 2 and (depth > 0 or isStatTableKey(key)) then
+                collectStatFields(item, path, out, depth + 1, seen)
+            end
+        elseif isStatFieldKey(key) then
+            out[#out + 1] = path .. "=" .. serializeValue(item, 1)
+        end
+    end
+end
+
+local function readProfileStats()
+    local remote = findRemoteByName("GetFullInventory")
+    if not remote then
+        local pathRemote = resolvePath("ReplicatedStorage.Remotes.Extras.GetFullInventory")
+        if pathRemote and pathRemote:IsA("RemoteFunction") then
+            remote = pathRemote
+        end
+    end
+    if not remote then
+        return "(GetFullInventory not found)"
+    end
+    local result = invokeWithTimeout(remote, makeArgsPack({ LocalPlayer.Name }), 3)
+    if not result.ok then
+        if not result.done then
+            return "ERROR TIMEOUT"
+        end
+        return "ERROR " .. tostring(result.error)
+    end
+    local response = result.pack[1]
+    if type(response) ~= "table" then
+        return "(no table) " .. formatPack(result.pack, "(no return)")
+    end
+    local fields = {}
+    collectStatFields(response, "", fields, 0, {})
+    table.sort(fields)
+    if #fields == 0 then
+        return "(no stat fields)"
+    end
+    return table.concat(fields, ", ")
+end
+
 local function probeOneRemote(remote, templates, delayBetween, runId)
     if not remote or not remote.Parent then
         log("Remote no longer exists: " .. tostring(remote))
@@ -512,7 +605,7 @@ local function actionTemplates()
     }
 end
 
-local function probeTargets(title, targets, templateBuilder, delayBetween)
+local function probeTargets(title, targets, templateBuilder, delayBetween, onFinished)
     local runId = beginRun(title)
     task.spawn(function()
         for _, entry in ipairs(targets) do
@@ -523,6 +616,9 @@ local function probeTargets(title, targets, templateBuilder, delayBetween)
             if remote and remote.Parent then
                 probeOneRemote(remote, templateBuilder(), delayBetween, runId)
             end
+        end
+        if state.runToken == runId and onFinished then
+            onFinished()
         end
         finishRun(runId, title)
     end)
@@ -558,7 +654,10 @@ local function probeBattlepass()
         log("No Battlepass/Coin remotes found. Run Scan first.")
         return
     end
-    probeTargets("battlepass/coin remotes (" .. tostring(#targets) .. ")", targets, actionTemplates, 0.9)
+    log("Profile before: " .. readProfileStats())
+    probeTargets("battlepass/coin remotes (" .. tostring(#targets) .. ")", targets, actionTemplates, 0.9, function()
+        log("Profile after: " .. readProfileStats())
+    end)
 end
 
 local function readLevelSnapshot()
@@ -569,26 +668,30 @@ local function readLevelSnapshot()
             levelRemote = pathRemote
         end
     end
+    local levelText = nil
     if not levelRemote then
-        return "(GetPlayerLevel not found)"
-    end
-    local attempts = {
-        makeArgsPack({}),
-        makeArgsPack({ LocalPlayer.Name }),
-    }
-    local lastFailure = nil
-    for _, argsPack in ipairs(attempts) do
-        local result = invokeWithTimeout(levelRemote, argsPack, 3)
-        if result.ok then
-            return formatPack(result.pack, "(no return)")
+        levelText = "(GetPlayerLevel not found)"
+    else
+        local attempts = {
+            makeArgsPack({}),
+            makeArgsPack({ LocalPlayer.Name }),
+        }
+        local lastFailure = nil
+        for _, argsPack in ipairs(attempts) do
+            local result = invokeWithTimeout(levelRemote, argsPack, 3)
+            if result.ok then
+                levelText = formatPack(result.pack, "(no return)")
+                break
+            end
+            if not result.done then
+                lastFailure = "ERROR TIMEOUT"
+            else
+                lastFailure = "ERROR " .. tostring(result.error)
+            end
         end
-        if not result.done then
-            lastFailure = "ERROR TIMEOUT"
-        else
-            lastFailure = "ERROR " .. tostring(result.error)
-        end
+        levelText = levelText or lastFailure or "ERROR"
     end
-    return lastFailure or "ERROR"
+    return levelText .. " | profile: " .. readProfileStats()
 end
 
 local function xpBoostTest()
@@ -608,6 +711,7 @@ local function xpBoostTest()
                 { playerName, 10 },
                 { playerName, 100 },
                 { playerName, 600 },
+                { 600 },
             }
             for _, payload in ipairs(payloads) do
                 if state.runToken ~= runId then
@@ -1057,6 +1161,6 @@ log("Dusk Remote Probe loaded.")
 log("1) Scan -> list all remotes")
 log("2) Getters -> read-only probe of RemoteFunctions")
 log("3) BP/Coin -> probe battlepass/coin remotes (rate limited)")
-log("4) XP Test -> fire GiveXP with small values and log GetPlayerLevel")
+log("4) XP Test -> fire GiveXP with small values, log GetPlayerLevel + profile XP/Prestige/Coins")
 log("5) Live: ON -> capture your own FireServer/InvokeServer calls")
 scanRemotes(false)
