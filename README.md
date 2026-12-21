@@ -25,3 +25,6 @@ Tool details also follow the selected skin: hotbar/backpack icon, item attribute
 Main tab: Auto End Round toggle automatically flings the murderer when the coin bag is full or the local player is dead.
 Misc tab: Anti AFK and Auto Rejoin toggles.
 The client-side Elite attribute is applied automatically without a toggle.
+
+Silent Aim now hooks the gun's Shoot remote and rewrites the target CFrame directly onto the murderer with movement prediction.
+Auto End Round also works after death/lobby state without the alive-only distance window blocking the murderer.

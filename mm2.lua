@@ -455,62 +455,149 @@ local function tween_teleport(TargetFrame, Time, SlowDown, fullywait, coin)
     end
 end
 
-function ShootMurderer()
+local function findMurdererPlayer()
+    if type(roles) == "table" then
+        for _, player in ipairs(game.Players:GetPlayers()) do
+            if player ~= LocalPlayer then
+                local data = roles[player.Name]
+                if data and data.Role == "Murderer" then
+                    return player
+                end
+            end
+        end
+    end
     local murdererName = Murderer
-    local player = game.Players.LocalPlayer
-    if not player then return end
-
-    local Gun = nil
-    if player:FindFirstChild("Backpack") then
-        Gun = player.Backpack:FindFirstChild("Gun")
+    if murdererName and murdererName ~= LocalPlayer.Name then
+        local player = game.Players:FindFirstChild(tostring(murdererName))
+        if player and player ~= LocalPlayer then
+            return player
+        end
     end
-    if not Gun and player.Character then
-        Gun = player.Character:FindFirstChild("Gun")
+    local knifeHolder = Fetch("Knife")
+    if knifeHolder and knifeHolder ~= LocalPlayer.Name then
+        local player = game.Players:FindFirstChild(knifeHolder)
+        if player and player ~= LocalPlayer then
+            return player
+        end
     end
-    if not Gun then return end
+    return nil
+end
 
-    if not murdererName then return end
-    local murderer = game.Players:FindFirstChild(murdererName)
-    if not murderer or not murderer.Character then return end
+local function getMurdererAimCFrame(target)
+    if not target or target == LocalPlayer then return nil end
+    local character = target.Character
+    if not character then return nil end
+    local humanoid = character:FindFirstChildOfClass("Humanoid") or character:FindFirstChild("Humanoid")
+    local root = character:FindFirstChild("HumanoidRootPart")
+        or character:FindFirstChild("UpperTorso")
+        or character:FindFirstChild("Torso")
+        or character:FindFirstChild("Head")
+    if not humanoid or humanoid.Health <= 0 or not root then return nil end
+    local velocity = root.AssemblyLinearVelocity or Vector3.zero
+    if velocity.Magnitude > 65 then
+        velocity = velocity.Unit * 65
+    end
+    local moveDir = humanoid.MoveDirection or Vector3.zero
+    if moveDir.Magnitude > 0.1 then
+        local walkSpeed = humanoid.WalkSpeed or 16
+        velocity = Vector3.new(moveDir.X * walkSpeed, velocity.Y * 0.65, moveDir.Z * walkSpeed)
+    end
+    local ping = 0.05
+    local ok, networkPing = pcall(function()
+        return LocalPlayer:GetNetworkPing()
+    end)
+    if ok and type(networkPing) == "number" then
+        ping = math.clamp(networkPing, 0.02, 0.22)
+    end
+    local lead = ping * 0.9 + 0.05
+    return CFrame.new(root.Position + velocity * lead)
+end
 
-    local murdererHRP = murderer.Character:FindFirstChild("HumanoidRootPart")
-    local murdererHum = murderer.Character:FindFirstChild("Humanoid")
-    if not murdererHRP or not murdererHum then return end
-
-    local velocity = murdererHRP.AssemblyLinearVelocity or Vector3.new(0,0,0)
-    local moveDir = murdererHum.MoveDirection or Vector3.new(0,0,0)
-    local predictedPos = murdererHRP.Position + (velocity * Vector3.new(0, 0.5, 0)) * (2.8 / 15) + moveDir * 2.8
-    local ohCFrame1
-    local ohCFrame2 = CFrame.new(predictedPos)
-
-    local hrp = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+function ShootMurderer()
+    local player = LocalPlayer
+    local character = player.Character
+    if not character then return end
+    local gun = character:FindFirstChild("Gun")
+    if not gun and player:FindFirstChild("Backpack") then
+        gun = player.Backpack:FindFirstChild("Gun")
+    end
+    if not gun then return end
+    local murderer = findMurdererPlayer()
+    if not murderer then return end
+    local targetCFrame = getMurdererAimCFrame(murderer)
+    if not targetCFrame then return end
+    local hrp = character:FindFirstChild("HumanoidRootPart")
     if not hrp then return end
+    local murdererHRP = murderer.Character and murderer.Character:FindFirstChild("HumanoidRootPart")
+    if not murdererHRP then return end
 
-    if Options.KillM:GetValue() then
+    local origin
+    if Options.KillM and Options.KillM:GetValue() then
         local rootAttachment = murdererHRP:FindFirstChild("RootAttachment")
         if rootAttachment then
-            ohCFrame1 = rootAttachment.WorldCFrame * CFrame.new(0, 2, 0)
+            origin = rootAttachment.WorldCFrame * CFrame.new(0, 2, 0)
         else
-            ohCFrame1 = murdererHRP.CFrame
+            origin = murdererHRP.CFrame
         end
     else
         local gunShoulder = hrp:FindFirstChild("GunShoulderAttachment")
         if gunShoulder then
-            ohCFrame1 = gunShoulder.WorldCFrame
+            origin = gunShoulder.WorldCFrame
         else
-            ohCFrame1 = hrp.CFrame
+            origin = hrp.CFrame
         end
     end
 
-    if Gun and Gun:FindFirstChild("Handle") then
-        local handle = Gun.Handle
-        if handle:FindFirstChild("Reload") and not handle.Reload.Playing then
-            local shootEvent = workspace:FindFirstChild(player.Name) and workspace[player.Name]:FindFirstChild("Gun") and workspace[player.Name].Gun:FindFirstChild("Shoot")
-            if shootEvent then
-                shootEvent:FireServer(ohCFrame1, ohCFrame2)
-            end
-        end
+    local handle = gun:FindFirstChild("Handle")
+    local reload = handle and handle:FindFirstChild("Reload")
+    if reload and reload.Playing then return end
+    local shootEvent = gun:FindFirstChild("Shoot")
+    if not shootEvent then
+        local charFolder = workspace:FindFirstChild(player.Name)
+        local gunModel = charFolder and charFolder:FindFirstChild("Gun")
+        shootEvent = gunModel and gunModel:FindFirstChild("Shoot")
     end
+    if shootEvent then
+        shootEvent:FireServer(origin, targetCFrame)
+    end
+end
+
+local silentAimHookInstalled = false
+
+local function installSilentAimHook()
+    if silentAimHookInstalled then
+        return true
+    end
+    if typeof(hookmetamethod) ~= "function" or typeof(getnamecallmethod) ~= "function" then
+        return false
+    end
+    local ok, original = pcall(function()
+        local oldNamecall
+        oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+            if getnamecallmethod() == "FireServer" and typeof(self) == "Instance" and self.Name == "Shoot" then
+                local enabled = false
+                pcall(function()
+                    enabled = Options.SilentAim ~= nil and Options.SilentAim:GetValue()
+                end)
+                if enabled then
+                    local murderer = findMurdererPlayer()
+                    local targetCFrame = murderer and getMurdererAimCFrame(murderer)
+                    if targetCFrame then
+                        local args = { ... }
+                        args[2] = targetCFrame
+                        return oldNamecall(self, table.unpack(args, 1, select("#", ...)))
+                    end
+                end
+            end
+            return oldNamecall(self, ...)
+        end)
+        return oldNamecall
+    end)
+    if ok and typeof(original) == "function" then
+        silentAimHookInstalled = true
+        return true
+    end
+    return false
 end
 
 local function isPlayerVisible(player)
@@ -927,9 +1014,9 @@ local function canFling(player, allowDead)
     if not allowDead and not (myHumanoid and myHumanoid.Health > 0) then
         return false
     end
-    if targetPart.AssemblyLinearVelocity.Magnitude > 340
+    if not allowDead and (targetPart.AssemblyLinearVelocity.Magnitude > 340
         or targetPart.Position.Y < VOID_Y + 150
-        or math.abs(targetPart.Position.Y - myPart.Position.Y) > FLING_MAX_DY then
+        or math.abs(targetPart.Position.Y - myPart.Position.Y) > FLING_MAX_DY) then
         return false
     end
     return true
@@ -965,10 +1052,10 @@ local function runFling(player, allowDead)
         end
 
         local targetY = targetPart.Position.Y
-        if targetY < VOID_Y + 400
+        if not allowDead and (targetY < VOID_Y + 400
             or targetY > flingHome.Position.Y + FLING_MAX_RISE
             or targetY < flingHome.Position.Y - FLING_MAX_DY
-            or targetPart.AssemblyLinearVelocity.Magnitude > 340 then
+            or targetPart.AssemblyLinearVelocity.Magnitude > 340) then
             break
         end
 
@@ -1688,59 +1775,43 @@ Tabs.Roles:Module({
 
 Tabs.Roles:Module({
     Title = "Silent Aim",
-    Description = "Redirects your shots onto the murderer.",
+    Description = "Redirects your shots directly onto the murderer.",
     Icon = "target",
     Flag = "SilentAim",
     Default = false,
     Callback = function(enabled)
         if not enabled then return end
         task.spawn(function()
-            local shootConnection
+            local hooked = installSilentAimHook()
+            local shootConnection = nil
+            local connectedGun = nil
 
             repeat task.wait()
                 local character = LocalPlayer.Character
-                if not character then continue end
-
-                local gun = character:FindFirstChild("Gun")
-
-                -- Disconnect if gun is missing
-                if not gun and shootConnection then
-                    shootConnection:Disconnect()
-                    shootConnection = nil
-                end
-
-                -- Only connect if gun exists and player is Sheriff and not already connected
-                if gun and Sheriff == LocalPlayer.Name and not shootConnection then
-                    shootConnection = gun.Activated:Connect(function()
-                        local murdererPlayer = Murderer and game.Players:FindFirstChild(tostring(Murderer))
-                        if not murdererPlayer or not murdererPlayer.Character then return end
-
-                        local Root = murdererPlayer.Character:FindFirstChild("HumanoidRootPart")
-                        if not Root then return end
-
-                        local ohCFrame1
-                        local hrp = character:FindFirstChild("HumanoidRootPart")
-                        if hrp then
-                            local rootAttachment = hrp:FindFirstChild("RootAttachment")
-                            if rootAttachment then
-                                ohCFrame1 = rootAttachment.WorldCFrame
-                            else
-                                ohCFrame1 = hrp.CFrame
-                            end
-                        else
-                            ohCFrame1 = character:GetPrimaryPartCFrame()
+                local gun = character and character:FindFirstChild("Gun")
+                if not hooked then
+                    if connectedGun ~= gun then
+                        if shootConnection then
+                            pcall(function() shootConnection:Disconnect() end)
                         end
-
-                        local ohCFrame2 = Root.CFrame
-                        local gunObj = character:FindFirstChild("Gun")
-                        if gunObj and gunObj:FindFirstChild("Shoot") then
-                            gunObj.Shoot:FireServer(ohCFrame1, ohCFrame2)
+                        shootConnection = nil
+                        connectedGun = gun
+                    end
+                    if gun and not shootConnection then
+                        local ok, connection = pcall(function()
+                            return gun.Activated:Connect(function()
+                                if not Options.SilentAim:GetValue() then return end
+                                ShootMurderer()
+                            end)
+                        end)
+                        if ok then
+                            shootConnection = connection
                         end
-                    end)
+                    end
                 end
             until not Options.SilentAim:GetValue()
-            if shootConnection then 
-                shootConnection:Disconnect()
+            if shootConnection then
+                pcall(function() shootConnection:Disconnect() end)
                 shootConnection = nil
             end
         end)
