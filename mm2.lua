@@ -2322,6 +2322,28 @@ Tabs.Visual:Module({
 local autoRejoinConnections = {}
 local autoRejoinBusy = false
 
+local AUTO_RELOAD_URL = "https://raw.githubusercontent.com/zxypablo11/Dusk-MM2/main/loader.lua"
+local AUTO_RELOAD_FLAGS = {
+    "Mode",
+    "AutoFarm",
+    "SafeFarm",
+    "AutoGrab",
+    "TargetFling",
+    "AutoEndRound",
+    "DodgeKnife",
+    "AntiAFK",
+    "AntiFling",
+    "SilentAim",
+    "KillM",
+    "AutoShoot",
+    "Chams",
+    "GunDropCham",
+    "CoinTracker",
+    "SkinchangerEnabled",
+    "SkinchangerPick",
+    "AutoRejoin",
+}
+
 local function clearAutoRejoinConnections()
     for _, connection in ipairs(autoRejoinConnections) do
         pcall(function() connection:Disconnect() end)
@@ -2329,11 +2351,81 @@ local function clearAutoRejoinConnections()
     table.clear(autoRejoinConnections)
 end
 
+local function getExecutorQueueFunction()
+    if type(queue_on_teleport) == "function" then
+        return queue_on_teleport
+    end
+    if type(queueonteleport) == "function" then
+        return queueonteleport
+    end
+    local genv
+    local okEnv = pcall(function()
+        genv = type(getgenv) == "function" and getgenv() or nil
+    end)
+    if not okEnv or type(genv) ~= "table" then
+        return nil
+    end
+    local direct = rawget(genv, "queue_on_teleport") or rawget(genv, "queueonteleport")
+    if type(direct) == "function" then
+        return direct
+    end
+    for _, libraryName in ipairs({ "syn", "fluxus", "krnl", "solara", "wave", "delta" }) do
+        local library = rawget(genv, libraryName)
+        if type(library) == "table" and type(library.queue_on_teleport) == "function" then
+            return library.queue_on_teleport
+        end
+    end
+    return nil
+end
+
+local function luaLiteral(value)
+    if type(value) == "boolean" then
+        return tostring(value)
+    end
+    if type(value) == "number" then
+        return tostring(value)
+    end
+    if type(value) == "string" then
+        return string.format("%q", value)
+    end
+    return nil
+end
+
+local function buildAutoReloadScript()
+    local entries = {}
+    for _, flag in ipairs(AUTO_RELOAD_FLAGS) do
+        local option = Options[flag]
+        if option then
+            local ok, value = pcall(function() return option:GetValue() end)
+            local literal = ok and luaLiteral(value)
+            if literal then
+                entries[#entries + 1] = string.format("{ %q, %s }", flag, literal)
+            end
+        end
+    end
+    return table.concat({
+        'if type(getgenv) == "function" then',
+        '    getgenv().DuskMM2Restore = { ' .. table.concat(entries, ", ") .. ' }',
+        'end',
+        'loadstring(game:HttpGet("' .. AUTO_RELOAD_URL .. '", true))()',
+    }, "\n")
+end
+
+local function queueAutoReload(script)
+    local queue = getExecutorQueueFunction()
+    if not queue then
+        return false
+    end
+    local ok = pcall(queue, script or buildAutoReloadScript())
+    return ok
+end
+
 local function scheduleRejoin()
     if autoRejoinBusy then return end
     autoRejoinBusy = true
     task.spawn(function()
         task.wait(1)
+        queueAutoReload()
         pcall(function()
             local jobId = game.JobId
             if jobId and jobId ~= "" then
@@ -2349,13 +2441,27 @@ end
 
 Tabs.Visual:Module({
     Title = "Auto Rejoin",
-    Description = "Rejoins the same server when a teleport fails or the game is closing.",
+    Description = "Rejoins the same server when a teleport fails or the game is closing, and re-runs the script afterwards.",
     Icon = "refresh-cw",
     Flag = "AutoRejoin",
     Default = false,
     Callback = function(enabled)
         clearAutoRejoinConnections()
-        if not enabled then return end
+        if not enabled then
+            queueAutoReload("")
+            return
+        end
+        local queued = queueAutoReload()
+        pcall(function()
+            OasisUI:Notify({
+                Title = "Auto Rejoin",
+                Content = queued
+                    and "Script re-executes automatically after the rejoin."
+                    or "Executor has no queue_on_teleport; auto re-execute is unavailable.",
+                Type = queued and "Success" or "Warning",
+                Duration = 5,
+            })
+        end)
         pcall(function()
             local connection = TeleportService.TeleportInitFailed:Connect(function(player)
                 if player == LocalPlayer then
@@ -5405,6 +5511,29 @@ end
 -- END SKINCHANGER
 
 Window:SelectTab(Tabs.Main)
+
+-- Restore flags queued by Auto Rejoin before the teleport.
+do
+    local genv
+    local okEnv = pcall(function()
+        genv = type(getgenv) == "function" and getgenv() or nil
+    end)
+    if okEnv and type(genv) == "table" then
+        local restore = rawget(genv, "DuskMM2Restore")
+        if type(restore) == "table" then
+            rawset(genv, "DuskMM2Restore", nil)
+            for _, entry in ipairs(restore) do
+                local flag = type(entry) == "table" and entry[1] or nil
+                local value = type(entry) == "table" and entry[2] or nil
+                if type(flag) == "string" and value ~= nil then
+                    pcall(function()
+                        Options[flag]:SetValue(value)
+                    end)
+                end
+            end
+        end
+    end
+end
 
 local function getPlatformPosition(character)
     local root = character:FindFirstChild("HumanoidRootPart")

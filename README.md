@@ -40,3 +40,5 @@ XP Farm full-bag flow: when the coin bag is full in Nearest + XP Farm, it checks
 Safe Mode coin pickup now uses the CandyFarm-style 6 stud underfloor depth with repeated root->coin firetouchinterest attempts (0 then 1 after 0.06s), waits for the server to collect, and only then cools the coin down instead of renaming it away immediately.
 
 Fling now binds both PhysicsRepRootPart and PhysicsRepRootRef (when InstanceHandle is available), waits for the module fling without aborting it, treats only >300 velocity or >120 studs displacement as success, and lets the sustained rep-root fallback keep pumping velocity instead of stopping at the first target movement.
+
+Auto Rejoin now queues a reload script through queue_on_teleport/queueonteleport before teleporting, so the loader runs again after the rejoin. The queued chunk passes the currently enabled toggles (Mode, AutoFarm, SafeFarm, AutoEndRound, SilentAim, Skinchanger pick, AutoRejoin, ...) via getgenv().DuskMM2Restore and the script re-applies them on startup.
