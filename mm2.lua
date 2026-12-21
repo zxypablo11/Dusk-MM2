@@ -348,7 +348,8 @@ end
 
 local function Fetch(itemName)
     for _, player in ipairs(game.Players:GetPlayers()) do 
-        if player.Backpack:FindFirstChild(itemName) or (player.Character and player.Character:FindFirstChild(itemName)) then
+        local backpack = player:FindFirstChildOfClass("Backpack") or player.Backpack
+        if (backpack and backpack:FindFirstChild(itemName)) or (player.Character and player.Character:FindFirstChild(itemName)) then
             return player.Name
         end
     end   
@@ -671,24 +672,172 @@ local function resetCharacter()
     end)
 end
 
+local SAFE_FARM_COIN_RADIUS = 35
+local SAFE_FARM_PATH_RADIUS = 28
+local SAFE_FARM_UNDER_OFFSET = 3.6
+
+local safeFarmState = {
+    active = false,
+    character = nil,
+    home = nil,
+    platformStand = nil,
+    autoRotate = nil,
+    walkSpeed = nil,
+    jumpPower = nil,
+    jumpHeight = nil,
+}
+
+local function horizontalDistance(a, b)
+    return Vector3.new(a.X - b.X, 0, a.Z - b.Z).Magnitude
+end
+
+local function pointSegmentDistance2D(point, a, b)
+    local ax, az = a.X, a.Z
+    local bx, bz = b.X, b.Z
+    local dx, dz = bx - ax, bz - az
+    local lengthSq = dx * dx + dz * dz
+    if lengthSq < 0.0001 then
+        return horizontalDistance(point, a)
+    end
+    local t = math.clamp(((point.X - ax) * dx + (point.Z - az) * dz) / lengthSq, 0, 1)
+    local closest = Vector3.new(ax + dx * t, 0, az + dz * t)
+    return horizontalDistance(point, closest)
+end
+
+local function getSafeMurdererPosition()
+    local murderer = findMurdererPlayer()
+    local character = murderer and murderer.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    return root and root.Position or nil
+end
+
+local function safeCoinPosition(coinPosition, myPosition, murdererPosition)
+    if not murdererPosition then
+        return true
+    end
+    if horizontalDistance(coinPosition, murdererPosition) < SAFE_FARM_COIN_RADIUS then
+        return false
+    end
+    if pointSegmentDistance2D(murdererPosition, myPosition, coinPosition) < SAFE_FARM_PATH_RADIUS then
+        return false
+    end
+    return true
+end
+
+local function clearSafeFarmState()
+    safeFarmState.active = false
+    safeFarmState.character = nil
+    safeFarmState.home = nil
+    safeFarmState.platformStand = nil
+    safeFarmState.autoRotate = nil
+    safeFarmState.walkSpeed = nil
+    safeFarmState.jumpPower = nil
+    safeFarmState.jumpHeight = nil
+end
+
+local function restoreSafeFarm()
+    if not safeFarmState.active then
+        return
+    end
+    local state = safeFarmState
+    if currentTween then
+        pcall(function() currentTween:Cancel() end)
+        currentTween = nil
+    end
+    local character = LocalPlayer.Character
+    if state.character == character and character then
+        local root = character:FindFirstChild("HumanoidRootPart")
+        local humanoid = character:FindFirstChildOfClass("Humanoid")
+        if root then
+            if state.home then
+                root.CFrame = state.home
+            end
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+        end
+        if humanoid then
+            pcall(function() humanoid.PlatformStand = state.platformStand == true end)
+            pcall(function() humanoid.AutoRotate = state.autoRotate ~= false end)
+            if state.walkSpeed then pcall(function() humanoid.WalkSpeed = state.walkSpeed end) end
+            if state.jumpPower then pcall(function() humanoid.JumpPower = state.jumpPower end) end
+            if state.jumpHeight then pcall(function() humanoid.JumpHeight = state.jumpHeight end) end
+            if humanoid.Health > 0 then
+                pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+            end
+        end
+    end
+    clearSafeFarmState()
+    lastTeleportedCoin = nil
+end
+
+local function applySafeFarm(character, humanoid, root)
+    if not (character and humanoid and root) then
+        return
+    end
+    if safeFarmState.character ~= character then
+        if safeFarmState.active then
+            clearSafeFarmState()
+        end
+        safeFarmState.character = character
+        safeFarmState.home = root.CFrame
+        safeFarmState.platformStand = humanoid.PlatformStand
+        safeFarmState.autoRotate = humanoid.AutoRotate
+        safeFarmState.walkSpeed = humanoid.WalkSpeed
+        safeFarmState.jumpPower = humanoid.JumpPower
+        safeFarmState.jumpHeight = humanoid.JumpHeight
+        safeFarmState.active = true
+        lastTeleportedCoin = nil
+        root.CFrame = CFrame.new(root.Position.X, root.Position.Y - SAFE_FARM_UNDER_OFFSET, root.Position.Z)
+            * CFrame.Angles(-math.pi / 2, 0, 0)
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+    end
+    pcall(function() humanoid.PlatformStand = true end)
+    pcall(function() humanoid.AutoRotate = false end)
+end
+
+local function safeCollectCoin(coin, humanoidRootPart)
+    if not coin or not coin.Parent then
+        return
+    end
+    local visual = coin:FindFirstChild("CoinVisual")
+    if not visual then
+        return
+    end
+    if (visual.Position - humanoidRootPart.Position).Magnitude > 4.2 then
+        return
+    end
+    if coin:GetAttribute("Collected") == true then
+        return
+    end
+    if typeof(firetouchinterest) == "function" then
+        pcall(function()
+            firetouchinterest(coin, humanoidRootPart, 1)
+            task.wait(0.08)
+            firetouchinterest(coin, humanoidRootPart, 0)
+        end)
+    end
+    pcall(function()
+        coin.Name = "vertex_collected"
+    end)
+end
+
 local function findCoin(humanoidRootPart, mode)
     local closestCoin = nil
     local minimum_distance = math.huge
     local validCoins = {}
-    local allCoins = {}
-    local farCoins = {}  
-
-    local murderer = game.Players:FindFirstChild(Murderer)
-    local MurdererHumanoid = murderer.Character and murderer.Character:FindFirstChild("HumanoidRootPart")
-    local murdererPosition = MurdererHumanoid and MurdererHumanoid.Position or nil
+    local farCoins = {}
+    local safeMode = Options.SafeFarm ~= nil and Options.SafeFarm:GetValue()
+    local myPosition = humanoidRootPart.Position
+    local murdererPosition = getSafeMurdererPosition()
 
     for _, v in pairs(TargetModel("CoinContainer"):GetChildren()) do
         if CoinAttribute(v, true) and v.Name == "Coin_Server" and v:FindFirstChild("TouchInterest") and IsAlive(LocalPlayer, roles) then
-            local partPosition = v.CoinVisual.Position
-            local distance = (humanoidRootPart.Position - partPosition).Magnitude
-
-            if murdererPosition then
-                local murdererDistance = (partPosition - murdererPosition).Magnitude
+            local visual = v:FindFirstChild("CoinVisual")
+            local partPosition = visual and visual.Position
+            if partPosition and (not safeMode or safeCoinPosition(partPosition, myPosition, murdererPosition)) then
+                local distance = (myPosition - partPosition).Magnitude
+                local murdererDistance = murdererPosition and (partPosition - murdererPosition).Magnitude or math.huge
 
                 if murdererDistance >= 25 then
                     table.insert(farCoins, v)
@@ -706,7 +855,9 @@ local function findCoin(humanoidRootPart, mode)
         end
     end
 
-    if mode == "closest" then
+    if safeMode then
+        return closestCoin
+    elseif mode == "closest" then
         return closestCoin
     elseif mode == "random" then
         if #validCoins == 0 then
@@ -733,7 +884,18 @@ local function teleportToCoin(targetCoin, humanoidRootPart)
 
     speed = 21
 
-    
+    if Options.SafeFarm ~= nil and Options.SafeFarm:GetValue() then
+        if not TrackCoinBag() and CoinAttribute(targetCoin, true) then
+            local safeCFrame = CFrame.new(
+                targetPosition.X,
+                targetPosition.Y - SAFE_FARM_UNDER_OFFSET,
+                targetPosition.Z
+            ) * CFrame.Angles(-math.pi / 2, 0, 0)
+            tween_teleport(safeCFrame, 70, false, false)
+        end
+        return
+    end
+
     if not TrackCoinBag() and CoinAttribute(targetCoin, true) then 
         local targetCFrame = CFrame.new(targetPosition.X, targetPosition.Y, targetPosition.Z)
 
@@ -763,27 +925,60 @@ local function AutoFarm()
         local character = LocalPlayer.Character
         local humanoid = character:FindFirstChild('Humanoid')
         local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
-        
-        if not Murderer then 
+        local safeMode = Options.SafeFarm ~= nil and Options.SafeFarm:GetValue()
+
+        if not safeMode and safeFarmState.active then
+            restoreSafeFarm()
+        end
+
+        if not Murderer and not findMurdererPlayer() then 
+            if safeFarmState.active then
+                restoreSafeFarm()
+            end
             DestroyBody() 
             return
         end
 
+        if safeMode and humanoid and humanoidRootPart and humanoid.Health > 0 and IsAlive(LocalPlayer, roles) then
+            applySafeFarm(character, humanoid, humanoidRootPart)
+        end
+
         if TrackCoinBag() and humanoidRootPart and humanoid.Health > 0 and IsAlive(LocalPlayer, roles) and ((not Options.KillAll:GetValue() and not Options.KillM:GetValue() and not Options.AutoShoot:GetValue()) or (Murderer ~= LocalPlayer.Name and Sheriff ~= LocalPlayer.Name)) then
+            if safeFarmState.active then
+                restoreSafeFarm()
+            end
             resetCharacter()
             return 
         end 
 
-        if Options.AutoFarm:GetValue() and IsAlive(LocalPlayer, roles) then 
+        if Options.AutoFarm:GetValue() and IsAlive(LocalPlayer, roles) and humanoidRootPart then 
+            if safeMode then
+                local murdererPosition = getSafeMurdererPosition()
+                if murdererPosition and lastTeleportedCoin and lastTeleportedCoin.Parent then
+                    local visual = lastTeleportedCoin:FindFirstChild("CoinVisual")
+                    if visual and not safeCoinPosition(visual.Position, humanoidRootPart.Position, murdererPosition) then
+                        if currentTween then
+                            pcall(function() currentTween:Cancel() end)
+                            currentTween = nil
+                        end
+                        lastTeleportedCoin = nil
+                    end
+                end
+                if lastTeleportedCoin and lastTeleportedCoin.Parent then
+                    safeCollectCoin(lastTeleportedCoin, humanoidRootPart)
+                elseif lastTeleportedCoin then
+                    lastTeleportedCoin = nil
+                end
+            end
+
             local targetCoin
-            if Options.Mode:GetValue() == "Nearest" or Options.Mode:GetValue() == "Nearest + XP Farm" then 
+            if safeMode or Options.Mode:GetValue() == "Nearest" or Options.Mode:GetValue() == "Nearest + XP Farm" then 
                 targetCoin = findCoin(humanoidRootPart, "closest")
             else
                 targetCoin = findCoin(humanoidRootPart, "random")
             end
 
             if targetCoin then
-
                 if not humanoidRootPart then return end 
 
                 if lastTeleportedCoin ~= targetCoin then
@@ -914,6 +1109,9 @@ local AutoFarmModule = Tabs.Main:Module({
                 Noclipping:Disconnect()
                 Noclipping = nil
             end
+            if safeFarmState.active then
+                restoreSafeFarm()
+            end
             DestroyBody()
         end)
     end,
@@ -927,6 +1125,19 @@ AutoFarmModule:Dropdown({
     Default = "Nearest",
     Callback = function(Value)
         DestroyBody()
+    end,
+})
+
+AutoFarmModule:Toggle({
+    Title = "Safe Mode",
+    Description = "Farms lying under the map and only takes coins away from the murderer and his path.",
+    Icon = "shield",
+    Flag = "SafeFarm",
+    Default = false,
+    Callback = function(enabled)
+        if not enabled and safeFarmState.active then
+            restoreSafeFarm()
+        end
     end,
 })
 

@@ -32,3 +32,5 @@ Auto End Round also works after death/lobby state without the alive-only distanc
 Fling now uses the sustained rep-root method: bind PhysicsRepRootPart, repeated root placement with PlatformStand, high AssemblyLinearVelocity/AssemblyAngularVelocity pulses, and active-round gating for Auto End Round.
 
 Fling now uses the Smoking Scripts module:fling (same call as Vertex) and wraps it with local-state cleanup, target-response detection and a sustained rep-root fallback.
+
+Auto Farm Safe Mode (SafeFarm): lies under the map with PlatformStand, teleports to coins from below, filters out coins near the murderer and paths crossing the murderer, cancels unsafe tweens and restores the player on exit.
