@@ -45,6 +45,7 @@ local state = {
     running = false,
     watchProfile = false,
     profileWatchToken = 0,
+    internalCallDepth = 0,
 }
 
 local REMOTE_SCORE_RULES = {
@@ -399,9 +400,11 @@ local function invokeWithTimeout(remote, argsPack, timeout)
     timeout = timeout or 3
     local result = { done = false }
     task.spawn(function()
+        state.internalCallDepth += 1
         local packed = table.pack(pcall(function()
             return remote:InvokeServer(table.unpack(argsPack, 1, argsPack.n or 0))
         end))
+        state.internalCallDepth -= 1
         result.done = true
         if packed[1] then
             result.ok = true
@@ -431,7 +434,6 @@ local STAT_FIELD_WORDS = {
     "season",
     "elite",
     "reward",
-    "playtime",
 }
 
 local STAT_TABLE_WORDS = { "profile", "stats", "data", "battlepass", "progress", "level", "xp" }
@@ -457,7 +459,7 @@ local function isStatTableKey(name)
 end
 
 local function collectStatFields(value, prefix, out, depth, seen)
-    if type(value) ~= "table" or depth > 2 or #out >= 24 then
+    if type(value) ~= "table" or depth > 2 then
         return
     end
     if seen[value] then
@@ -465,9 +467,6 @@ local function collectStatFields(value, prefix, out, depth, seen)
     end
     seen[value] = true
     for key, item in pairs(value) do
-        if #out >= 24 then
-            return
-        end
         local keyText = tostring(key)
         local path = prefix ~= "" and (prefix .. "." .. keyText) or keyText
         if type(item) == "table" then
@@ -475,9 +474,38 @@ local function collectStatFields(value, prefix, out, depth, seen)
                 collectStatFields(item, path, out, depth + 1, seen)
             end
         elseif isStatFieldKey(key) then
-            out[#out + 1] = path .. "=" .. serializeValue(item, 1)
+            out[path] = serializeValue(item, 1)
         end
     end
+end
+
+local function formatStatMap(fields)
+    local keys = {}
+    for key in pairs(fields) do
+        keys[#keys + 1] = key
+    end
+    table.sort(keys)
+    local parts = {}
+    for _, key in ipairs(keys) do
+        parts[#parts + 1] = key .. "=" .. tostring(fields[key])
+    end
+    return table.concat(parts, ", ")
+end
+
+local function diffStatMaps(oldFields, newFields)
+    local changes = {}
+    for key, value in pairs(newFields) do
+        if oldFields[key] ~= value then
+            changes[#changes + 1] = key .. ": " .. tostring(oldFields[key] or "nil") .. " -> " .. tostring(value)
+        end
+    end
+    for key, value in pairs(oldFields) do
+        if newFields[key] == nil then
+            changes[#changes + 1] = key .. ": " .. tostring(value) .. " -> nil"
+        end
+    end
+    table.sort(changes)
+    return changes
 end
 
 local function readProfileStats()
@@ -489,26 +517,25 @@ local function readProfileStats()
         end
     end
     if not remote then
-        return "(GetFullInventory not found)"
+        return "(GetFullInventory not found)", nil
     end
     local result = invokeWithTimeout(remote, makeArgsPack({ LocalPlayer.Name }), 3)
     if not result.ok then
         if not result.done then
-            return "ERROR TIMEOUT"
+            return "ERROR TIMEOUT", nil
         end
-        return "ERROR " .. tostring(result.error)
+        return "ERROR " .. tostring(result.error), nil
     end
     local response = result.pack[1]
     if type(response) ~= "table" then
-        return "(no table) " .. formatPack(result.pack, "(no return)")
+        return "(no table) " .. formatPack(result.pack, "(no return)"), nil
     end
     local fields = {}
     collectStatFields(response, "", fields, 0, {})
-    table.sort(fields)
-    if #fields == 0 then
-        return "(no stat fields)"
+    if next(fields) == nil then
+        return "(no stat fields)", fields
     end
-    return table.concat(fields, ", ")
+    return formatStatMap(fields), fields
 end
 
 local function toggleProfileWatch(button)
@@ -523,17 +550,26 @@ local function toggleProfileWatch(button)
     button.Text = "Watch: ON"
     log("Profile watch started (read-only, every 1.5s).")
     task.spawn(function()
-        local last = readProfileStats()
-        log("[PROFILE] start: " .. last)
+        local lastText, lastFields = readProfileStats()
+        log("[PROFILE] start: " .. lastText)
         while state.watchProfile and state.profileWatchToken == token do
             task.wait(1.5)
             if not state.watchProfile or state.profileWatchToken ~= token then
                 break
             end
-            local current = readProfileStats()
-            if current ~= last then
-                log("[PROFILE] changed: " .. current)
-                last = current
+            local currentText, currentFields = readProfileStats()
+            if currentText ~= lastText then
+                if lastFields and currentFields then
+                    local changes = diffStatMaps(lastFields, currentFields)
+                    if #changes > 0 then
+                        log("[PROFILE] changed: " .. table.concat(changes, ", "))
+                    else
+                        log("[PROFILE] changed: " .. currentText)
+                    end
+                else
+                    log("[PROFILE] changed: " .. currentText)
+                end
+                lastText, lastFields = currentText, currentFields
             end
         end
     end)
@@ -566,9 +602,11 @@ local function probeOneRemote(remote, templates, delayBetween, runId)
                 log(head .. " -> ERROR " .. tostring(result.error))
             end
         else
+            state.internalCallDepth += 1
             local ok, fireError = pcall(function()
                 remote:FireServer(table.unpack(argsPack, 1, argsPack.n or 0))
             end)
+            state.internalCallDepth -= 1
             log(head .. " -> " .. (ok and "fired" or ("ERR " .. tostring(fireError))))
         end
         task.wait(delayBetween or 0.8)
@@ -748,9 +786,11 @@ local function xpBoostTest()
                     return
                 end
                 local pack = makeArgsPack(payload)
+                state.internalCallDepth += 1
                 local ok, fireError = pcall(function()
-                    giveXp:FireServer(table.unpack(pack, 1, pack.n))
+                    giveXp:FireServer(table.unpack(pack, 1, pack.n or 0))
                 end)
+                state.internalCallDepth -= 1
                 log("GiveXP(" .. formatPack(pack) .. ") -> " .. (ok and "fired" or ("ERR " .. tostring(fireError))))
                 task.wait(1.2)
                 log("GetPlayerLevel after: " .. readLevelSnapshot())
@@ -769,9 +809,11 @@ local function xpBoostTest()
                     return
                 end
                 local pack = makeArgsPack(payload)
+                state.internalCallDepth += 1
                 local ok = pcall(function()
-                    levelUp:FireServer(table.unpack(pack, 1, pack.n))
+                    levelUp:FireServer(table.unpack(pack, 1, pack.n or 0))
                 end)
+                state.internalCallDepth -= 1
                 log("LevelUp(" .. formatPack(pack) .. ") -> " .. (ok and "fired" or "ERR"))
                 task.wait(1.0)
             end
@@ -885,7 +927,7 @@ local function ensureHook()
     local ok = pcall(function()
         oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
             local method = getnamecallmethod()
-            if state.live and typeof(self) == "Instance"
+            if state.live and state.internalCallDepth == 0 and typeof(self) == "Instance"
                 and (method == "FireServer" or method == "InvokeServer") then
                 -- Read properties only; Instance method calls here would run nested
                 -- namecalls and can overwrite oldNamecall's method on some executors.
@@ -1202,5 +1244,5 @@ log("2) Getters -> read-only probe of RemoteFunctions")
 log("3) BP/Coin -> probe battlepass/coin remotes (rate limited)")
 log("4) XP Test -> fire GiveXP with small values, log GetPlayerLevel + profile XP/Prestige/Coins")
 log("5) Live: ON -> capture your own FireServer/InvokeServer calls")
-log("6) Profile / Watch -> read-only GetFullInventory snapshot (Watch diffs every 1.5s)")
+log("6) Profile / Watch -> read-only GetFullInventory snapshot (Watch logs only changed XP/Prestige/Coins fields)")
 scanRemotes(false)
