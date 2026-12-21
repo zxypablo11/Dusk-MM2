@@ -474,6 +474,7 @@ local function tween_teleport(TargetFrame, Time, SlowDown, fullywait, coin)
                 currentTween = nil
             end
         end
+        return move
     end
 end
 
@@ -657,6 +658,31 @@ local function DestroyBody()
     end
 end
 
+local FARM_MOVE_SPEED = 34
+local SAFE_FARM_MOVE_SPEED = 32
+local FARM_HOP_DISTANCE = 90
+local FARM_HOP_PAUSE = 0.3
+local FARM_STEP_PAUSE = 0.35
+local FARM_STEP_PAUSE_JITTER = 0.5
+local FARM_SPAWN_GRACE = 2.5
+local FARM_MOVE_INTERVAL = 1.1
+local FARM_MAX_SPEED_WARN = 110
+local FARM_UNSTABLE_PAUSE = 6
+local FARM_LOBBY_SPEED = 60
+local FARM_LOBBY_RESET_INTERVAL = 2.5
+
+local lastLobbyResetAt = 0
+
+local farmMoveState = {
+    character = nil,
+    characterAt = 0,
+    lastMoveAt = 0,
+    nextPause = 0,
+    lastPosition = nil,
+    lastPositionAt = 0,
+    unstableUntil = 0,
+}
+
 local function resetCharacter()
     pcall(function()
     if Options.Mode:GetValue() == "Nearest"  then 
@@ -673,9 +699,14 @@ local function resetCharacter()
                 if string.find(string.lower(folder.Name), "lobby") then
                     for _, object in pairs(folder:GetDescendants()) do
                         if object:IsA("SpawnLocation") then
+                            local now = os.clock()
+                            if currentTween or now - lastLobbyResetAt < FARM_LOBBY_RESET_INTERVAL then
+                                return
+                            end
+                            lastLobbyResetAt = now
                             tween_teleport(
                                 CFrame.new(object.Position + Vector3.new(0, 5, 0)),
-                                5000
+                                FARM_LOBBY_SPEED
                             )
                             return
                         end
@@ -1171,49 +1202,186 @@ end
 
 local speed 
 
+local function isFiniteVector3(vector)
+    if typeof(vector) ~= "Vector3" then
+        return false
+    end
+    local x, y, z = vector.X, vector.Y, vector.Z
+    return x == x and y == y and z == z
+        and math.abs(x) < 1e6 and math.abs(y) < 1e6 and math.abs(z) < 1e6
+end
+
+local function farmCanMove(humanoidRootPart, now)
+    local character = LocalPlayer.Character
+    if not character or not humanoidRootPart or not humanoidRootPart.Parent then
+        return false
+    end
+    if farmMoveState.character ~= character then
+        farmMoveState.character = character
+        farmMoveState.characterAt = now
+        farmMoveState.lastPosition = humanoidRootPart.Position
+        farmMoveState.lastPositionAt = now
+        farmMoveState.unstableUntil = now + FARM_SPAWN_GRACE
+        return false
+    end
+    local position = humanoidRootPart.Position
+    if not isFiniteVector3(position) then
+        return false
+    end
+    if farmMoveState.lastPosition then
+        local elapsed = now - farmMoveState.lastPositionAt
+        if elapsed > 0.05 and elapsed <= 1.5 then
+            local movedSpeed = (position - farmMoveState.lastPosition).Magnitude / elapsed
+            if movedSpeed > FARM_MAX_SPEED_WARN then
+                farmMoveState.unstableUntil = now + FARM_UNSTABLE_PAUSE
+            end
+        end
+    end
+    farmMoveState.lastPosition = position
+    farmMoveState.lastPositionAt = now
+    if now < farmMoveState.unstableUntil then
+        return false
+    end
+    if now < farmMoveState.lastMoveAt + FARM_MOVE_INTERVAL + farmMoveState.nextPause then
+        return false
+    end
+    return true
+end
+
+local function markFarmMove(now)
+    farmMoveState.lastMoveAt = now or os.clock()
+    farmMoveState.nextPause = FARM_STEP_PAUSE + math.random() * FARM_STEP_PAUSE_JITTER
+end
+
+local function waitForFarmTween(move, character, timeout)
+    local started = os.clock()
+    while move and currentTween == move do
+        if os.clock() - started > (timeout or 25) then
+            return false
+        end
+        task.wait()
+        if LocalPlayer.Character ~= character then
+            return false
+        end
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        if not humanoid or humanoid.Health <= 0 then
+            return false
+        end
+        if Options.AutoFarm ~= nil and not Options.AutoFarm:GetValue() then
+            return false
+        end
+        if TrackCoinBag() then
+            return false
+        end
+    end
+    return true
+end
+
+local function cancelFarmTween(move)
+    if move and currentTween == move then
+        pcall(function() move:Cancel() end)
+        currentTween = nil
+    end
+end
+
+local function safeFarmTravel(destination, humanoidRootPart, moveSpeed, safeOrientation, targetCoin)
+    local character = LocalPlayer.Character
+    if not character or not humanoidRootPart or not humanoidRootPart.Parent then
+        return false
+    end
+    if not isFiniteVector3(destination) or not isFiniteVector3(humanoidRootPart.Position) then
+        return false
+    end
+    local startPosition = humanoidRootPart.Position
+    local totalDistance = (destination - startPosition).Magnitude
+    local hops = math.max(1, math.ceil(totalDistance / FARM_HOP_DISTANCE))
+    for hop = 1, hops do
+        character = LocalPlayer.Character
+        humanoidRootPart = character and character:FindFirstChild("HumanoidRootPart")
+        if not humanoidRootPart or not humanoidRootPart.Parent then
+            return false
+        end
+        local humanoid = character:FindFirstChildOfClass("Humanoid")
+        if not humanoid or humanoid.Health <= 0 then
+            return false
+        end
+        if Options.AutoFarm ~= nil and not Options.AutoFarm:GetValue() then
+            return false
+        end
+        if Options.SafeFarm ~= nil and safeOrientation and not Options.SafeFarm:GetValue() then
+            return false
+        end
+        if TrackCoinBag() then
+            return false
+        end
+        if safeOrientation then
+            local murdererPosition = getSafeMurdererPosition()
+            local coinPosition = targetCoin and getCoinPosition(targetCoin)
+            if murdererPosition and coinPosition
+                and not safeCoinPosition(coinPosition, humanoidRootPart.Position, murdererPosition) then
+                return false
+            end
+        end
+        local alpha = hop / hops
+        local hopPosition = startPosition:Lerp(destination, alpha)
+        if not isFiniteVector3(hopPosition) then
+            return false
+        end
+        local hopFrame = CFrame.new(hopPosition)
+        if safeOrientation then
+            hopFrame = hopFrame * CFrame.Angles(-math.pi / 2, 0, 0)
+        end
+        local jitter = 0.86 + math.random() * 0.14
+        local move = tween_teleport(hopFrame, math.max(12, moveSpeed * jitter), false, false)
+        if not move then
+            return false
+        end
+        local finished = waitForFarmTween(move, character, 25)
+        if not finished then
+            cancelFarmTween(move)
+            return false
+        end
+        local currentRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+        if not currentRoot or (currentRoot.Position - hopPosition).Magnitude > 10 then
+            return false
+        end
+        if hop < hops then
+            task.wait(FARM_HOP_PAUSE)
+        end
+    end
+    return true
+end
+
 local function teleportToCoin(targetCoin, humanoidRootPart)
-    local targetPosition = targetCoin.CoinVisual.Position
-    local distanceToTarget = (humanoidRootPart.Position - targetPosition).Magnitude
-    local humanoid = LocalPlayer.Character:FindFirstChild('Humanoid')
+    local visual = targetCoin:FindFirstChild("CoinVisual")
+    local targetPosition = visual and visual.Position
+    if not targetPosition then
+        return
+    end
 
-
-    speed = 21
+    speed = FARM_MOVE_SPEED
 
     if Options.SafeFarm ~= nil and Options.SafeFarm:GetValue() then
         if not TrackCoinBag() and CoinAttribute(targetCoin, true) then
             local coinPosition = getCoinPosition(targetCoin) or targetPosition
             resetSafeTouchState()
-            local safeCFrame = CFrame.new(
+            local destination = Vector3.new(
                 coinPosition.X,
                 coinPosition.Y - SAFE_FARM_UNDER_OFFSET,
                 coinPosition.Z
-            ) * CFrame.Angles(-math.pi / 2, 0, 0)
-            tween_teleport(safeCFrame, 70, false, false)
+            )
+            safeFarmTravel(destination, humanoidRootPart, SAFE_FARM_MOVE_SPEED, true, targetCoin)
         end
         return
     end
 
-    if not TrackCoinBag() and CoinAttribute(targetCoin, true) then 
-        local targetCFrame = CFrame.new(targetPosition.X, targetPosition.Y, targetPosition.Z)
-
-        if Options.Mode:GetValue() == "Randomize" then 
-            if distanceToTarget > 200 then 
-                humanoidRootPart.CFrame = targetCFrame * CFrame.new(0, 10, 0)
-                wait(2)
-                tween_teleport(targetCFrame * CFrame.new(0, 1.5, 0), distanceToTarget > 200 and speed or speed, false)
-            else 
-            tween_teleport(targetCFrame * CFrame.new(0, 1.5, 0), 20, true, true, targetCoin)
-            end
-        else
-            if distanceToTarget > 200 then 
-                humanoidRootPart.CFrame = targetCFrame * CFrame.new(0, 10, 0)
-                wait(2)
-                tween_teleport(targetCFrame * CFrame.new(0, 1.5, 0), distanceToTarget > 200 and 5000 or speed, false)
-            else
-                tween_teleport(targetCFrame * CFrame.new(0, 1.5, 0), distanceToTarget > 20 and speed or speed, false)
-
-            end
-        end
+    if not TrackCoinBag() and CoinAttribute(targetCoin, true) then
+        local destination = Vector3.new(
+            targetPosition.X,
+            targetPosition.Y + 1.5,
+            targetPosition.Z
+        )
+        safeFarmTravel(destination, humanoidRootPart, FARM_MOVE_SPEED, false, targetCoin)
     end
 end
 
@@ -1310,7 +1478,12 @@ local function AutoFarm()
                 if not humanoidRootPart then return end 
 
                 if lastTeleportedCoin ~= targetCoin then
+                    local now = os.clock()
+                    if not farmCanMove(humanoidRootPart, now) then
+                        return
+                    end
                     BodyVelocity()
+                    markFarmMove(now)
                     teleportToCoin(targetCoin, humanoidRootPart)
                     lastTeleportedCoin = targetCoin  
                 end
@@ -2262,7 +2435,7 @@ TeleportsSection:Button({
                         if object:IsA("SpawnLocation") then
                             tween_teleport(
                                 CFrame.new(object.Position + Vector3.new(0, 5, 0)),
-                                5000
+                                FARM_LOBBY_SPEED
                             )
                             return
                         end
@@ -2284,7 +2457,7 @@ TeleportsSection:Button({
             return
         end
         for _, spawn in ipairs(TargetModel("Spawns"):GetDescendants()) do
-            tween_teleport(spawn.CFrame * CFrame.new(0, 5, 0) , 5000) 
+            tween_teleport(spawn.CFrame * CFrame.new(0, 5, 0) , FARM_LOBBY_SPEED) 
             return 
         end
     end,
@@ -2420,6 +2593,74 @@ local function queueAutoReload(script)
     return ok
 end
 
+local kickGuardRun = 0
+
+local function getDisconnectReason()
+    if not LocalPlayer.Parent then
+        return "player removed"
+    end
+    local okError, message = pcall(function()
+        return game:GetService("GuiService"):GetErrorMessage()
+    end)
+    if okError and type(message) == "string" and message ~= "" then
+        return "error: " .. message
+    end
+    local okCore, coreGui = pcall(function()
+        return game:GetService("CoreGui")
+    end)
+    if okCore and coreGui then
+        local promptGui = coreGui:FindFirstChild("RobloxPromptGui")
+        if promptGui then
+            for _, descendant in ipairs(promptGui:GetDescendants()) do
+                if descendant:IsA("TextLabel") and descendant.Visible then
+                    local text = string.lower(descendant.Text or "")
+                    if string.find(text, "kicked", 1, true)
+                        or string.find(text, "disconnected", 1, true)
+                        or string.find(text, "lost connection", 1, true)
+                        or string.find(text, "connection lost", 1, true) then
+                        return "prompt: " .. tostring(descendant.Text)
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function attemptKickRejoin()
+    if autoRejoinBusy then
+        return
+    end
+    autoRejoinBusy = true
+    task.spawn(function()
+        pcall(function()
+            OasisUI:Notify({
+                Title = "Auto Rejoin",
+                Content = "Connection lost, trying to rejoin automatically.",
+                Type = "Warning",
+                Duration = 5,
+            })
+        end)
+        for attempt = 1, 5 do
+            queueAutoReload()
+            local ok = pcall(function()
+                local jobId = game.JobId
+                if jobId and jobId ~= "" then
+                    TeleportService:TeleportToPlaceInstance(game.PlaceId, jobId, LocalPlayer)
+                else
+                    TeleportService:Teleport(game.PlaceId, LocalPlayer)
+                end
+            end)
+            if ok then
+                break
+            end
+            task.wait(0.5)
+        end
+        task.wait(5)
+        autoRejoinBusy = false
+    end)
+end
+
 local function scheduleRejoin()
     if autoRejoinBusy then return end
     autoRejoinBusy = true
@@ -2441,12 +2682,14 @@ end
 
 Tabs.Visual:Module({
     Title = "Auto Rejoin",
-    Description = "Rejoins the same server when a teleport fails or the game is closing, and re-runs the script afterwards.",
+    Description = "Rejoins the same server on teleport failure, disconnect, kick or game close, and re-runs the script afterwards.",
     Icon = "refresh-cw",
     Flag = "AutoRejoin",
     Default = false,
     Callback = function(enabled)
         clearAutoRejoinConnections()
+        kickGuardRun += 1
+        local run = kickGuardRun
         if not enabled then
             queueAutoReload("")
             return
@@ -2461,6 +2704,32 @@ Tabs.Visual:Module({
                 Type = queued and "Success" or "Warning",
                 Duration = 5,
             })
+        end)
+        pcall(function()
+            local guiService = game:GetService("GuiService")
+            if guiService and guiService.ErrorMessageChanged then
+                local connection = guiService.ErrorMessageChanged:Connect(function()
+                    if run ~= kickGuardRun or not Options.AutoRejoin:GetValue() then
+                        return
+                    end
+                    if getDisconnectReason() then
+                        attemptKickRejoin()
+                    end
+                end)
+                table.insert(autoRejoinConnections, connection)
+            end
+        end)
+        task.spawn(function()
+            while run == kickGuardRun and Options.AutoRejoin:GetValue() do
+                task.wait(0.5)
+                if run ~= kickGuardRun or not Options.AutoRejoin:GetValue() then
+                    break
+                end
+                if getDisconnectReason() then
+                    attemptKickRejoin()
+                    break
+                end
+            end
         end)
         pcall(function()
             local connection = TeleportService.TeleportInitFailed:Connect(function(player)
