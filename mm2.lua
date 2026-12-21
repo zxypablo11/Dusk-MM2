@@ -1028,7 +1028,7 @@ local function canFling(player, allowDead)
     return true
 end
 
-local function runFling(player, allowDead)
+local function runRepFling(player, allowDead)
     local character = LocalPlayer.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
     local root = character and character:FindFirstChild("HumanoidRootPart")
@@ -1182,6 +1182,158 @@ local function runFling(player, allowDead)
 
     flingHome, flingCharacter = nil, nil
     return true
+end
+
+local function runModuleFling(player, allowDead)
+    if type(module) ~= "table" or type(module.fling) ~= "function" then
+        return false
+    end
+    local character = LocalPlayer.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if not (character and root and root.Parent) then
+        return false
+    end
+    if not allowDead and not (humanoid and humanoid.Health > 0) then
+        return false
+    end
+    local targetCharacter = player.Character
+    local targetRoot = targetCharacter and targetCharacter:FindFirstChild("HumanoidRootPart")
+    local targetHumanoid = targetCharacter and targetCharacter:FindFirstChildOfClass("Humanoid")
+    if not (targetRoot and targetRoot.Parent and targetHumanoid and targetHumanoid.Health > 0) then
+        return false
+    end
+
+    local home = root.CFrame + Vector3.new(0, 4, 0)
+    flingCharacter = character
+    flingHome = root.CFrame
+    flingClaimedPart = nil
+
+    local camera = workspace and workspace.CurrentCamera
+    local oldCameraSubject = camera and camera.CameraSubject
+    local oldGravity = workspace and workspace.Gravity
+    local oldFallenParts = workspace and workspace.FallenPartsDestroyHeight
+    local oldPlatformStand = humanoid and humanoid.PlatformStand
+    local oldAutoRotate = humanoid and humanoid.AutoRotate
+    local oldWalkSpeed = humanoid and humanoid.WalkSpeed
+    local oldJumpPower = humanoid and humanoid.JumpPower
+    local oldJumpHeight = humanoid and humanoid.JumpHeight
+    local oldMovers = {}
+    for _, object in ipairs(character:GetDescendants()) do
+        if object:IsA("BodyMover") then
+            oldMovers[object] = true
+        end
+    end
+    local targetStartPos = targetRoot.Position
+
+    local ok = pcall(function()
+        module:fling(player)
+    end)
+
+    for _ = 1, 6 do
+        local currentCharacter = LocalPlayer.Character
+        if currentCharacter ~= character then break end
+        for _, object in ipairs(currentCharacter:GetDescendants()) do
+            if object:IsA("BasePart") then
+                object.AssemblyLinearVelocity = Vector3.zero
+                object.AssemblyAngularVelocity = Vector3.zero
+            end
+        end
+        local currentRoot = currentCharacter:FindFirstChild("HumanoidRootPart")
+        if currentRoot then
+            currentRoot.CFrame = home
+            currentRoot.AssemblyLinearVelocity = Vector3.zero
+            currentRoot.AssemblyAngularVelocity = Vector3.zero
+        end
+        RunService.Heartbeat:Wait()
+    end
+
+    character = LocalPlayer.Character
+    if character == flingCharacter and character.Parent then
+        for _, object in ipairs(character:GetDescendants()) do
+            if object:IsA("BodyMover") and not oldMovers[object] then
+                pcall(function() object:Destroy() end)
+            end
+        end
+        humanoid = character:FindFirstChildOfClass("Humanoid")
+        root = character:FindFirstChild("HumanoidRootPart")
+        if root then
+            root.CFrame = home
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+        end
+        if humanoid then
+            pcall(function() humanoid.PlatformStand = false end)
+            pcall(function() humanoid.Sit = false end)
+            if oldAutoRotate ~= nil then pcall(function() humanoid.AutoRotate = oldAutoRotate end) end
+            if oldWalkSpeed ~= nil then pcall(function() humanoid.WalkSpeed = oldWalkSpeed end) end
+            if oldJumpPower ~= nil then pcall(function() humanoid.JumpPower = oldJumpPower end) end
+            if oldJumpHeight ~= nil then pcall(function() humanoid.JumpHeight = oldJumpHeight end) end
+            if humanoid.Health > 0 then
+                pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+            end
+        end
+    end
+    if camera and oldCameraSubject then
+        pcall(function() camera.CameraSubject = oldCameraSubject end)
+    end
+    if workspace and oldGravity ~= nil then
+        pcall(function() workspace.Gravity = oldGravity end)
+    end
+    if workspace and oldFallenParts ~= nil then
+        pcall(function() workspace.FallenPartsDestroyHeight = oldFallenParts end)
+    end
+
+    local watchStarted = os.clock()
+    while os.clock() - watchStarted < 1.5 do
+        RunService.Heartbeat:Wait()
+        local watchCharacter = LocalPlayer.Character
+        if watchCharacter ~= character then break end
+        local watchRoot = watchCharacter:FindFirstChild("HumanoidRootPart")
+        local watchHumanoid = watchCharacter:FindFirstChildOfClass("Humanoid")
+        if not watchRoot then break end
+        local linear = watchRoot.AssemblyLinearVelocity
+        local angular = watchRoot.AssemblyAngularVelocity
+        if badVector(linear) or badVector(angular) or linear.Magnitude > 200 or angular.Magnitude > 25
+            or (watchRoot.Position - home.Position).Magnitude > 50 then
+            watchRoot.AssemblyLinearVelocity = Vector3.zero
+            watchRoot.AssemblyAngularVelocity = Vector3.zero
+            watchRoot.CFrame = home
+            if watchHumanoid then
+                pcall(function() watchHumanoid.PlatformStand = false end)
+                if watchHumanoid.Health > 0 then
+                    pcall(function() watchHumanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+                end
+            end
+        end
+    end
+
+    flingHome, flingCharacter = nil, nil
+
+    if not ok then
+        return false
+    end
+    local targetNow = targetCharacter and targetCharacter:FindFirstChild("HumanoidRootPart")
+    local targetHumNow = targetCharacter and targetCharacter:FindFirstChildOfClass("Humanoid")
+    local targetReacted = false
+    if not (targetNow and targetNow.Parent) or not targetHumNow or targetHumNow.Health <= 0 then
+        targetReacted = true
+    elseif (targetNow.Position - targetStartPos).Magnitude > 15
+        or targetNow.AssemblyLinearVelocity.Magnitude > 150 then
+        targetReacted = true
+    end
+    if targetReacted then
+        flingLastAt[player] = os.clock()
+        return true
+    end
+    return false
+end
+
+local function runFling(player, allowDead)
+    if runModuleFling(player, allowDead) then
+        return true
+    end
+    return runRepFling(player, allowDead)
 end
 
 local function flingTarget(player, allowDead)

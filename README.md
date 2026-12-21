@@ -30,3 +30,5 @@ Silent Aim now hooks the gun's Shoot remote and rewrites the target CFrame direc
 Auto End Round also works after death/lobby state without the alive-only distance window blocking the murderer.
 
 Fling now uses the sustained rep-root method: bind PhysicsRepRootPart, repeated root placement with PlatformStand, high AssemblyLinearVelocity/AssemblyAngularVelocity pulses, and active-round gating for Auto End Round.
+
+Fling now uses the Smoking Scripts module:fling (same call as Vertex) and wraps it with local-state cleanup, target-response detection and a sustained rep-root fallback.
