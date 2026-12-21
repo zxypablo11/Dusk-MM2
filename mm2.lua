@@ -520,7 +520,7 @@ local function getMurdererAimCFrame(target)
     return CFrame.new(root.Position + velocity * lead)
 end
 
-function ShootMurderer()
+function ShootMurderer(forceBlatant)
     local player = LocalPlayer
     local character = player.Character
     if not character then return end
@@ -539,7 +539,7 @@ function ShootMurderer()
     if not murdererHRP then return end
 
     local origin
-    if Options.KillM and Options.KillM:GetValue() then
+    if forceBlatant == true or (Options.KillM and Options.KillM:GetValue()) then
         local rootAttachment = murdererHRP:FindFirstChild("RootAttachment")
         if rootAttachment then
             origin = rootAttachment.WorldCFrame * CFrame.new(0, 2, 0)
@@ -671,6 +671,8 @@ local function resetCharacter()
     end
     end)
 end
+
+local flingTarget
 
 local SAFE_FARM_COIN_RADIUS = 35
 local SAFE_FARM_PATH_RADIUS = 28
@@ -822,6 +824,206 @@ local function safeCollectCoin(coin, humanoidRootPart)
     end)
 end
 
+local xpFullState = {
+    active = false,
+    completed = false,
+    character = nil,
+    stage = nil,
+    startedAt = 0,
+    lastAction = 0,
+    lastFlingAt = 0,
+    flingAttempts = 0,
+}
+
+local function clearXpFullState(character)
+    xpFullState.active = false
+    xpFullState.completed = false
+    xpFullState.character = character
+    xpFullState.stage = nil
+    xpFullState.startedAt = 0
+    xpFullState.lastAction = 0
+    xpFullState.lastFlingAt = 0
+    xpFullState.flingAttempts = 0
+end
+
+local function findSheriffPlayer()
+    if type(roles) == "table" then
+        for _, player in ipairs(game.Players:GetPlayers()) do
+            if player ~= LocalPlayer then
+                local data = roles[player.Name]
+                if data and (data.Role == "Sheriff" or data.Role == "Hero") then
+                    return player
+                end
+            end
+        end
+    end
+    local sheriffName = Sheriff
+    if sheriffName and sheriffName ~= LocalPlayer.Name then
+        local player = game.Players:FindFirstChild(tostring(sheriffName))
+        if player and player ~= LocalPlayer then
+            return player
+        end
+    end
+    local gunHolder = Fetch("Gun")
+    if gunHolder and gunHolder ~= LocalPlayer.Name then
+        local player = game.Players:FindFirstChild(gunHolder)
+        if player and player ~= LocalPlayer then
+            return player
+        end
+    end
+    return nil
+end
+
+local function playerHasGun(player)
+    if not player then
+        return false
+    end
+    local character = player.Character
+    local backpack = player:FindFirstChildOfClass("Backpack") or player.Backpack
+    return (character and character:FindFirstChild("Gun") ~= nil)
+        or (backpack and backpack:FindFirstChild("Gun") ~= nil)
+end
+
+local function equipGun()
+    local character = LocalPlayer.Character
+    if not character then
+        return false
+    end
+    if character:FindFirstChild("Gun") then
+        return true
+    end
+    local backpack = LocalPlayer:FindFirstChildOfClass("Backpack") or LocalPlayer.Backpack
+    local gun = backpack and backpack:FindFirstChild("Gun")
+    if not gun then
+        return false
+    end
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    if humanoid then
+        pcall(function() humanoid:EquipTool(gun) end)
+    end
+    return character:FindFirstChild("Gun") ~= nil
+end
+
+local function grabDroppedGun(humanoidRootPart)
+    local gunDrop = findGunDrop()
+    if not gunDrop or not gunDrop.Parent then
+        return false
+    end
+    local touchPart = gunDrop:IsA("BasePart") and gunDrop or gunDrop:FindFirstChildWhichIsA("BasePart", true)
+    if gunDrop:IsA("BasePart") then
+        pcall(function() gunDrop.CFrame = humanoidRootPart.CFrame end)
+    elseif gunDrop.PivotTo then
+        pcall(function() gunDrop:PivotTo(humanoidRootPart.CFrame) end)
+    elseif touchPart then
+        pcall(function() touchPart.CFrame = humanoidRootPart.CFrame end)
+    end
+    if touchPart and typeof(firetouchinterest) == "function" then
+        pcall(firetouchinterest, touchPart, humanoidRootPart, 1)
+        pcall(firetouchinterest, touchPart, humanoidRootPart, 0)
+    end
+    return true
+end
+
+local function handleXpBagFull(character, humanoid, humanoidRootPart)
+    if xpFullState.character ~= character then
+        clearXpFullState(character)
+    end
+    if xpFullState.completed or not humanoid or not humanoidRootPart or humanoid.Health <= 0 then
+        return true
+    end
+    local now = os.clock()
+    if not xpFullState.active then
+        xpFullState.active = true
+        xpFullState.completed = false
+        xpFullState.startedAt = now
+        xpFullState.lastAction = 0
+        xpFullState.lastFlingAt = 0
+        xpFullState.flingAttempts = 0
+        xpFullState.stage = "start"
+        if safeFarmState.active then
+            restoreSafeFarm()
+        end
+        if currentTween then
+            pcall(function() currentTween:Cancel() end)
+            currentTween = nil
+        end
+        lastTeleportedCoin = nil
+        DestroyBody()
+    end
+
+    local murderer = findMurdererPlayer()
+    if not murderer or murderer == LocalPlayer then
+        xpFullState.completed = true
+        xpFullState.active = false
+        xpFullState.stage = "done"
+        resetCharacter()
+        return true
+    end
+    local murdererCharacter = murderer.Character
+    local murdererHumanoid = murdererCharacter and murdererCharacter:FindFirstChildOfClass("Humanoid")
+    if not murdererCharacter or not murdererHumanoid or murdererHumanoid.Health <= 0 then
+        xpFullState.completed = true
+        xpFullState.active = false
+        xpFullState.stage = "done"
+        return true
+    end
+
+    if playerHasGun(LocalPlayer) then
+        xpFullState.stage = "kill_murderer"
+        equipGun()
+        if now - xpFullState.lastAction >= 0.12 then
+            xpFullState.lastAction = now
+            pcall(function() ShootMurderer(true) end)
+        end
+        if now - xpFullState.startedAt > 12 then
+            xpFullState.completed = true
+            xpFullState.active = false
+            resetCharacter()
+        end
+        return true
+    end
+
+    if findGunDrop() then
+        xpFullState.stage = "take_gun"
+        grabDroppedGun(humanoidRootPart)
+        return true
+    end
+
+    local sheriff = findSheriffPlayer()
+    local sheriffAlive = false
+    if sheriff and sheriff ~= LocalPlayer and sheriff.Character then
+        local sheriffHumanoid = sheriff.Character:FindFirstChildOfClass("Humanoid")
+        local sheriffRole = roles and roles[sheriff.Name]
+        if sheriffHumanoid and sheriffHumanoid.Health > 0
+            and not (sheriffRole and (sheriffRole.Killed or sheriffRole.Dead)) then
+            sheriffAlive = true
+        end
+    end
+
+    if sheriffAlive then
+        xpFullState.stage = "fling_sheriff"
+        if now - xpFullState.lastFlingAt >= 1.5 then
+            xpFullState.lastFlingAt = now
+            xpFullState.flingAttempts += 1
+            pcall(function() flingTarget(sheriff, false) end)
+        end
+        if xpFullState.flingAttempts >= 4 and now - xpFullState.startedAt > 8 then
+            xpFullState.completed = true
+            xpFullState.active = false
+            resetCharacter()
+        end
+        return true
+    end
+
+    xpFullState.stage = "wait_gun"
+    if now - xpFullState.startedAt > 4 then
+        xpFullState.completed = true
+        xpFullState.active = false
+        resetCharacter()
+    end
+    return true
+end
+
 local function findCoin(humanoidRootPart, mode)
     local closestCoin = nil
     local minimum_distance = math.huge
@@ -927,6 +1129,16 @@ local function AutoFarm()
         local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
         local safeMode = Options.SafeFarm ~= nil and Options.SafeFarm:GetValue()
 
+        if not character then
+            return
+        end
+        if xpFullState.character ~= character then
+            clearXpFullState(character)
+        end
+        if not TrackCoinBag() and (xpFullState.active or xpFullState.completed) then
+            clearXpFullState(character)
+        end
+
         if not safeMode and safeFarmState.active then
             restoreSafeFarm()
         end
@@ -944,6 +1156,11 @@ local function AutoFarm()
         end
 
         if TrackCoinBag() and humanoidRootPart and humanoid.Health > 0 and IsAlive(LocalPlayer, roles) and ((not Options.KillAll:GetValue() and not Options.KillM:GetValue() and not Options.AutoShoot:GetValue()) or (Murderer ~= LocalPlayer.Name and Sheriff ~= LocalPlayer.Name)) then
+            if Options.Mode:GetValue() == "Nearest + XP Farm" then
+                if handleXpBagFull(character, humanoid, humanoidRootPart) then
+                    return
+                end
+            end
             if safeFarmState.active then
                 restoreSafeFarm()
             end
@@ -1547,7 +1764,7 @@ local function runFling(player, allowDead)
     return runRepFling(player, allowDead)
 end
 
-local function flingTarget(player, allowDead)
+flingTarget = function(player, allowDead)
     if flingBusy then
         return false
     end
@@ -1753,6 +1970,9 @@ AutoFarmModule:Toggle({
                     break
                 end
                 pcall(function()
+                    if xpFullState.active then
+                        return
+                    end
                     if not TargetModel("Spawns") and not TargetModel("CoinContainer") then
                         return
                     end

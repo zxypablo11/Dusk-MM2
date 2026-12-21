@@ -34,3 +34,5 @@ Fling now uses the sustained rep-root method: bind PhysicsRepRootPart, repeated 
 Fling now uses the Smoking Scripts module:fling (same call as Vertex) and wraps it with local-state cleanup, target-response detection and a sustained rep-root fallback.
 
 Auto Farm Safe Mode (SafeFarm): lies under the map with PlatformStand, teleports to coins from below, filters out coins near the murderer and paths crossing the murderer, cancels unsafe tweens and restores the player on exit.
+
+XP Farm full-bag flow: when the coin bag is full in Nearest + XP Farm, it checks whether the sheriff is alive and whether a gun is available, flings a living sheriff, grabs the dropped gun, then fires the blatant murderer shot for the bonus XP.
