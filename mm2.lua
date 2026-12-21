@@ -31,6 +31,14 @@ do
             http_request = rawget(genv, "http_request")
         end
     end
+    if InstanceHandle == nil then
+        local okEnv, env = pcall(function()
+            return type(getrenv) == "function" and getrenv() or nil
+        end)
+        if okEnv and type(env) == "table" and rawget(env, "InstanceHandle") ~= nil then
+            InstanceHandle = rawget(env, "InstanceHandle")
+        end
+    end
 end
 
 local module = loadstring(game:HttpGet("https://raw.smokingscripts.org/module"))()
@@ -1525,9 +1533,37 @@ local function badVector(v)
         or math.abs(v.X) == math.huge or math.abs(v.Y) == math.huge or math.abs(v.Z) == math.huge
 end
 
+local function bindPhysicsRoot(part, target)
+    if not part or typeof(sethiddenproperty) ~= "function" then
+        return false
+    end
+    local ok = pcall(sethiddenproperty, part, "PhysicsRepRootPart", target)
+    local handleCtor = InstanceHandle
+    if handleCtor == nil and type(getgenv) == "function" then
+        local okGen, env = pcall(getgenv)
+        if okGen and type(env) == "table" then
+            handleCtor = rawget(env, "InstanceHandle")
+        end
+    end
+    if handleCtor ~= nil then
+        pcall(function()
+            local ref
+            if type(handleCtor) == "table" and type(handleCtor.new) == "function" then
+                ref = handleCtor.new(target)
+            elseif typeof(handleCtor) == "function" then
+                ref = handleCtor(target)
+            end
+            sethiddenproperty(part, "PhysicsRepRootRef", ref)
+        end)
+    else
+        pcall(sethiddenproperty, part, "PhysicsRepRootRef", nil)
+    end
+    return ok
+end
+
 local function releaseFlingPart(part)
-    if part and typeof(sethiddenproperty) == "function" then
-        pcall(function() sethiddenproperty(part, "PhysicsRepRootPart", nil) end)
+    if part then
+        bindPhysicsRoot(part, nil)
     end
 end
 
@@ -1605,7 +1641,7 @@ local function runRepFling(player, allowDead)
         end
 
         local targetY = targetPart.Position.Y
-        if not allowDead and targetStartPos and (targetY < VOID_Y + 400
+        if not allowDead and not moved and targetStartPos and (targetY < VOID_Y + 400
             or targetY > flingHome.Position.Y + FLING_MAX_RISE
             or targetY < flingHome.Position.Y - FLING_MAX_DY
             or targetPart.AssemblyLinearVelocity.Magnitude > 340) then
@@ -1624,7 +1660,7 @@ local function runRepFling(player, allowDead)
                 needBind = (not okRead) or bound ~= targetPart
             end
             if needBind then
-                pcall(sethiddenproperty, root, "PhysicsRepRootPart", targetPart)
+                bindPhysicsRoot(root, targetPart)
             end
             flingClaimedPart = root
         end
@@ -1761,6 +1797,31 @@ local function runModuleFling(player, allowDead)
         module:fling(player)
     end)
 
+    local function targetHasReacted()
+        local nowRoot = targetCharacter and targetCharacter:FindFirstChild("HumanoidRootPart")
+        local nowHum = targetCharacter and targetCharacter:FindFirstChildOfClass("Humanoid")
+        if not (nowRoot and nowRoot.Parent) or not nowHum or nowHum.Health <= 0 then
+            return true
+        end
+        return nowRoot.AssemblyLinearVelocity.Magnitude > 300
+            or (nowRoot.Position - targetStartPos).Magnitude > 120
+    end
+
+    local waitStarted = os.clock()
+    while not targetHasReacted() and os.clock() - waitStarted < 2.5 do
+        local currentCharacter = LocalPlayer.Character
+        if currentCharacter ~= character then
+            break
+        end
+        RunService.Heartbeat:Wait()
+    end
+
+    releaseFlingPart(root)
+    local currentRootBeforeCleanup = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    if currentRootBeforeCleanup and currentRootBeforeCleanup ~= root then
+        releaseFlingPart(currentRootBeforeCleanup)
+    end
+
     for _ = 1, 6 do
         local currentCharacter = LocalPlayer.Character
         if currentCharacter ~= character then break end
@@ -1839,6 +1900,10 @@ local function runModuleFling(player, allowDead)
         end
     end
 
+    local finalRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    if finalRoot then
+        releaseFlingPart(finalRoot)
+    end
     flingHome, flingCharacter = nil, nil
 
     if not ok then
@@ -1849,8 +1914,8 @@ local function runModuleFling(player, allowDead)
     local targetReacted = false
     if not (targetNow and targetNow.Parent) or not targetHumNow or targetHumNow.Health <= 0 then
         targetReacted = true
-    elseif (targetNow.Position - targetStartPos).Magnitude > 15
-        or targetNow.AssemblyLinearVelocity.Magnitude > 150 then
+    elseif (targetNow.Position - targetStartPos).Magnitude > 120
+        or targetNow.AssemblyLinearVelocity.Magnitude > 300 then
         targetReacted = true
     end
     if targetReacted then

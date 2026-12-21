@@ -38,3 +38,5 @@ Auto Farm Safe Mode (SafeFarm): lies under the map with PlatformStand, teleports
 XP Farm full-bag flow: when the coin bag is full in Nearest + XP Farm, it checks whether the sheriff is alive and whether a gun is available, flings a living sheriff, grabs the dropped gun, then fires the blatant murderer shot for the bonus XP.
 
 Safe Mode coin pickup now uses the CandyFarm-style 6 stud underfloor depth with repeated root->coin firetouchinterest attempts (0 then 1 after 0.06s), waits for the server to collect, and only then cools the coin down instead of renaming it away immediately.
+
+Fling now binds both PhysicsRepRootPart and PhysicsRepRootRef (when InstanceHandle is available), waits for the module fling without aborting it, treats only >300 velocity or >120 studs displacement as success, and lets the sustained rep-root fallback keep pumping velocity instead of stopping at the first target movement.
