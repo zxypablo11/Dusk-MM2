@@ -43,6 +43,8 @@ local state = {
     live = false,
     runToken = 0,
     running = false,
+    watchProfile = false,
+    profileWatchToken = 0,
 }
 
 local REMOTE_SCORE_RULES = {
@@ -509,6 +511,34 @@ local function readProfileStats()
     return table.concat(fields, ", ")
 end
 
+local function toggleProfileWatch(button)
+    state.watchProfile = not state.watchProfile
+    state.profileWatchToken += 1
+    local token = state.profileWatchToken
+    if not state.watchProfile then
+        button.Text = "Watch: OFF"
+        log("Profile watch stopped.")
+        return
+    end
+    button.Text = "Watch: ON"
+    log("Profile watch started (read-only, every 1.5s).")
+    task.spawn(function()
+        local last = readProfileStats()
+        log("[PROFILE] start: " .. last)
+        while state.watchProfile and state.profileWatchToken == token do
+            task.wait(1.5)
+            if not state.watchProfile or state.profileWatchToken ~= token then
+                break
+            end
+            local current = readProfileStats()
+            if current ~= last then
+                log("[PROFILE] changed: " .. current)
+                last = current
+            end
+        end
+    end)
+end
+
 local function probeOneRemote(remote, templates, delayBetween, runId)
     if not remote or not remote.Parent then
         log("Remote no longer exists: " .. tostring(remote))
@@ -915,8 +945,8 @@ screenGui.Parent = getGuiParent()
 
 local frame = Instance.new("Frame")
 frame.Name = "Window"
-frame.Size = UDim2.fromOffset(620, 560)
-frame.Position = UDim2.new(0.5, -310, 0.5, -280)
+frame.Size = UDim2.fromOffset(620, 602)
+frame.Position = UDim2.new(0.5, -310, 0.5, -301)
 frame.BackgroundColor3 = Color3.fromRGB(18, 20, 28)
 frame.BorderSizePixel = 0
 frame.Active = true
@@ -983,7 +1013,7 @@ UserInputService.InputChanged:Connect(function(input)
     end
 end)
 
-local function makeButton(text, x, width, callback, accent)
+local function makeButton(text, x, width, callback, accent, y)
     local button = Instance.new("TextButton")
     button.Text = text
     button.Font = Enum.Font.GothamSemibold
@@ -991,7 +1021,7 @@ local function makeButton(text, x, width, callback, accent)
     button.TextColor3 = Color3.fromRGB(235, 242, 255)
     button.BackgroundColor3 = accent and Color3.fromRGB(46, 110, 220) or Color3.fromRGB(34, 39, 54)
     button.BorderSizePixel = 0
-    button.Position = UDim2.fromOffset(x, 44)
+    button.Position = UDim2.fromOffset(x, y or 44)
     button.Size = UDim2.fromOffset(width, 28)
     button.Parent = frame
     local btnCorner = Instance.new("UICorner")
@@ -1053,6 +1083,15 @@ liveButton = makeButton("Live: OFF", 516, 96, function()
         log("Live logger disabled.")
     end
 end, false)
+
+makeButton("Profile", 8, 76, function()
+    log("Profile now: " .. readProfileStats())
+end, false, 172)
+
+local watchButton
+watchButton = makeButton("Watch: OFF", 90, 96, function()
+    toggleProfileWatch(watchButton)
+end, false, 172)
 
 pathBox = Instance.new("TextBox")
 pathBox.PlaceholderText = "Remote path, e.g. ReplicatedStorage.Remotes.Inventory.GiveXP"
@@ -1144,8 +1183,8 @@ logBox.TextSize = 13
 logBox.TextColor3 = Color3.fromRGB(220, 230, 245)
 logBox.BackgroundColor3 = Color3.fromRGB(12, 14, 20)
 logBox.BorderSizePixel = 0
-logBox.Position = UDim2.fromOffset(8, 172)
-logBox.Size = UDim2.fromOffset(604, 380)
+logBox.Position = UDim2.fromOffset(8, 208)
+logBox.Size = UDim2.fromOffset(604, 386)
 logBox.MultiLine = true
 logBox.TextWrapped = true
 logBox.ClearTextOnFocus = false
@@ -1163,4 +1202,5 @@ log("2) Getters -> read-only probe of RemoteFunctions")
 log("3) BP/Coin -> probe battlepass/coin remotes (rate limited)")
 log("4) XP Test -> fire GiveXP with small values, log GetPlayerLevel + profile XP/Prestige/Coins")
 log("5) Live: ON -> capture your own FireServer/InvokeServer calls")
+log("6) Profile / Watch -> read-only GetFullInventory snapshot (Watch diffs every 1.5s)")
 scanRemotes(false)
