@@ -254,6 +254,7 @@ local Tabs = {
     Tracker = Window:Tab({ Title = "Webhook", Icon = "send" }),
     Player = Window:Tab({ Title = "Player", Icon = "user" }),
     Skinchanger = Window:Tab({ Title = "Skinchanger", Icon = "paintbrush" }),
+    Remotes = Window:Tab({ Title = "Remotes", Icon = "radio" }),
     Settings = Window.SettingsTab,
 }
 
@@ -586,6 +587,7 @@ function ShootMurderer(forceBlatant)
 end
 
 local silentAimHookInstalled = false
+local remoteScanLogCall = nil
 
 local function installSilentAimHook()
     if silentAimHookInstalled then
@@ -597,19 +599,40 @@ local function installSilentAimHook()
     local ok, original = pcall(function()
         local oldNamecall
         oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-            if getnamecallmethod() == "FireServer" and typeof(self) == "Instance" and self.Name == "Shoot" then
-                local enabled = false
-                pcall(function()
-                    enabled = Options.SilentAim ~= nil and Options.SilentAim:GetValue()
-                end)
-                if enabled then
-                    local murderer = findMurdererPlayer()
-                    local targetCFrame = murderer and getMurdererAimCFrame(murderer)
-                    if targetCFrame then
-                        local args = { ... }
-                        args[2] = targetCFrame
-                        return oldNamecall(self, table.unpack(args, 1, select("#", ...)))
+            local method = getnamecallmethod()
+            if typeof(self) == "Instance"
+                and (method == "FireServer" or method == "InvokeServer" or method == "Fire" or method == "Invoke") then
+                local isRemote = self:IsA("RemoteEvent") or self:IsA("UnreliableRemoteEvent") or self:IsA("RemoteFunction")
+                if method == "FireServer" and self.Name == "Shoot" then
+                    local enabled = false
+                    pcall(function()
+                        enabled = Options.SilentAim ~= nil and Options.SilentAim:GetValue()
+                    end)
+                    if enabled then
+                        local murderer = findMurdererPlayer()
+                        local targetCFrame = murderer and getMurdererAimCFrame(murderer)
+                        if targetCFrame then
+                            local args = { ... }
+                            args[2] = targetCFrame
+                            if remoteScanLogCall ~= nil and isRemote then
+                                pcall(remoteScanLogCall, self, method, table.pack(table.unpack(args, 1, select("#", ...))), nil)
+                            end
+                            return oldNamecall(self, table.unpack(args, 1, select("#", ...)))
+                        end
                     end
+                    if remoteScanLogCall ~= nil and isRemote then
+                        pcall(remoteScanLogCall, self, method, table.pack(...), nil)
+                    end
+                    return oldNamecall(self, ...)
+                end
+                if remoteScanLogCall ~= nil and isRemote then
+                    if method == "InvokeServer" or method == "Invoke" then
+                        local results = table.pack(oldNamecall(self, ...))
+                        pcall(remoteScanLogCall, self, method, table.pack(...), results)
+                        return table.unpack(results, 1, results.n)
+                    end
+                    pcall(remoteScanLogCall, self, method, table.pack(...), nil)
+                    return oldNamecall(self, ...)
                 end
             end
             return oldNamecall(self, ...)
@@ -2512,6 +2535,7 @@ local AUTO_RELOAD_FLAGS = {
     "Chams",
     "GunDropCham",
     "CoinTracker",
+    "RemoteLiveLog",
     "SkinchangerEnabled",
     "SkinchangerPick",
     "AutoRejoin",
@@ -5778,6 +5802,611 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
     engine:RefreshPick()
 end
 -- END SKINCHANGER
+
+-- REMOTE SCANNER
+local remoteScanState = {
+    remotes = {},
+    byPath = {},
+    lastCallByPath = {},
+    log = {},
+    live = false,
+    search = "",
+    selectedPath = nil,
+    changed = true,
+}
+
+local REMOTE_SCORE_RULES = {
+    { tag = "battlepass/progress", score = 5, words = { "battlepass", "battle", "pass", "tier", "season", "xp", "level", "prestige" } },
+    { tag = "currency/reward", score = 5, words = { "coin", "cash", "money", "gem", "token", "currency", "reward", "claim", "collect", "bonus" } },
+    { tag = "shop/redeem", score = 4, words = { "buy", "purchase", "shop", "store", "spin", "crate", "case", "unbox", "roll", "gift", "redeem", "code", "promo", "coupon", "offer" } },
+    { tag = "inventory/trade", score = 4, words = { "trade", "inventory", "item", "skin", "weapon", "give", "grant", "admin", "command", "equip" } },
+    { tag = "tasks/events", score = 3, words = { "quest", "daily", "mission", "task", "event", "emote", "vote", "map", "wheel" } },
+    { tag = "gameplay", score = 2, words = { "kill", "shoot", "knife", "gun", "hit", "damage", "drop", "spawn", "role", "sheriff", "murderer", "round" } },
+}
+
+local function serializeRemoteValue(value, depth)
+    depth = depth or 0
+    local kind = typeof(value)
+    if kind == "string" then
+        local text = value
+        if #text > 90 then
+            text = string.sub(text, 1, 90) .. "..."
+        end
+        return string.format("%q", text)
+    elseif kind == "number" or kind == "boolean" then
+        return tostring(value)
+    elseif kind == "Instance" then
+        return "Instance(" .. value:GetFullName() .. ")"
+    elseif kind == "table" then
+        if depth >= 2 then
+            return "{...}"
+        end
+        local parts = {}
+        local count = 0
+        for key, item in pairs(value) do
+            count += 1
+            if count > 12 then
+                parts[#parts + 1] = "..."
+                break
+            end
+            local keyText
+            if type(key) == "number" then
+                keyText = tostring(key)
+            else
+                keyText = "[" .. serializeRemoteValue(key, depth + 1) .. "]"
+            end
+            parts[#parts + 1] = keyText .. "=" .. serializeRemoteValue(item, depth + 1)
+        end
+        return "{" .. table.concat(parts, ", ") .. "}"
+    elseif kind == "Vector3" or kind == "Vector2" or kind == "CFrame" or kind == "Color3" or kind == "EnumItem" then
+        return tostring(value)
+    end
+    return tostring(kind)
+end
+
+local function formatRemotePack(pack)
+    if not pack or pack.n == nil or pack.n == 0 then
+        return "(no args)"
+    end
+    local parts = {}
+    local shown = math.min(pack.n, 12)
+    for index = 1, shown do
+        parts[#parts + 1] = serializeRemoteValue(pack[index], 0)
+    end
+    if pack.n > shown then
+        parts[#parts + 1] = "...+" .. tostring(pack.n - shown)
+    end
+    return table.concat(parts, ", ")
+end
+
+local function scoreRemote(path, name)
+    local haystack = string.lower(tostring(path or "") .. " " .. tostring(name or ""))
+    local bestScore, bestTag = 0, ""
+    for _, rule in ipairs(REMOTE_SCORE_RULES) do
+        for _, word in ipairs(rule.words) do
+            if string.find(haystack, word, 1, true) then
+                if rule.score > bestScore then
+                    bestScore, bestTag = rule.score, rule.tag
+                end
+                break
+            end
+        end
+    end
+    return bestScore, bestTag
+end
+
+local function remotePriority(score)
+    if score >= 5 then
+        return "HIGH"
+    elseif score >= 3 then
+        return "MEDIUM"
+    elseif score >= 1 then
+        return "LOW"
+    end
+    return "INFO"
+end
+
+local function isRemoteInstance(instance)
+    return instance:IsA("RemoteEvent")
+        or instance:IsA("UnreliableRemoteEvent")
+        or instance:IsA("RemoteFunction")
+end
+
+local function addRemoteEntry(remote, path)
+    local state = remoteScanState
+    local existing = state.byPath[path]
+    if existing then
+        existing.instance = remote
+        return existing
+    end
+    local score, tag = scoreRemote(path, remote.Name)
+    local entry = {
+        instance = remote,
+        path = path,
+        name = remote.Name,
+        className = remote.ClassName,
+        score = score,
+        tag = tag,
+        priority = remotePriority(score),
+    }
+    state.byPath[path] = entry
+    state.remotes[#state.remotes + 1] = entry
+    return entry
+end
+
+local function sortRemoteEntries()
+    table.sort(remoteScanState.remotes, function(a, b)
+        if a.score ~= b.score then
+            return a.score > b.score
+        end
+        return string.lower(a.path) < string.lower(b.path)
+    end)
+end
+
+local function collectRemoteScanRoots()
+    local roots = {}
+    local seen = {}
+    local function add(instance)
+        if instance and not seen[instance] then
+            seen[instance] = true
+            roots[#roots + 1] = instance
+        end
+    end
+    pcall(function() add(game:GetService("ReplicatedStorage")) end)
+    pcall(function() add(game:GetService("ReplicatedFirst")) end)
+    pcall(function() add(workspace) end)
+    pcall(function()
+        local character = LocalPlayer.Character
+        if character then
+            add(character)
+        end
+        local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+        if backpack then
+            add(backpack)
+        end
+    end)
+    return roots
+end
+
+local function scanRemotes()
+    local state = remoteScanState
+    state.remotes = {}
+    state.byPath = {}
+    local seen = {}
+    local counted = 0
+    for _, root in ipairs(collectRemoteScanRoots()) do
+        local ok, descendants = pcall(function()
+            return root:GetDescendants()
+        end)
+        if ok and descendants then
+            for _, descendant in ipairs(descendants) do
+                if not seen[descendant] and isRemoteInstance(descendant) then
+                    seen[descendant] = true
+                    local path = descendant:GetFullName()
+                    addRemoteEntry(descendant, path)
+                    counted += 1
+                end
+            end
+        end
+    end
+    sortRemoteEntries()
+    state.changed = true
+    return counted
+end
+
+local function matchesRemoteFilter(entry)
+    local query = string.lower(remoteScanState.search or "")
+    if query == "" then
+        return true
+    end
+    local last = remoteScanState.lastCallByPath[entry.path]
+    local haystack = string.lower(entry.path .. " " .. entry.className .. " " .. (entry.tag or ""))
+    if last then
+        haystack = haystack .. " " .. string.lower(last.method .. " " .. last.args .. " " .. last.result)
+    end
+    return string.find(haystack, query, 1, true) ~= nil
+end
+
+local refreshRemoteDisplay
+local scheduleRemoteRefresh
+
+local function recordRemoteCall(remote, method, argPack, resultPack)
+    if not remote or typeof(remote) ~= "Instance" or not remote.Parent then
+        return
+    end
+    local state = remoteScanState
+    if not state.live then
+        return
+    end
+    local path = remote:GetFullName()
+    addRemoteEntry(remote, path)
+    local argsText = formatRemotePack(argPack)
+    local resultText = ""
+    if resultPack and resultPack.n and resultPack.n > 0 then
+        resultText = formatRemotePack(resultPack)
+    end
+    local now = os.clock()
+    local previous = state.lastCallByPath[path]
+    if previous and previous.method == method and previous.args == argsText and previous.result == resultText then
+        previous.count += 1
+        previous.time = now
+    else
+        state.lastCallByPath[path] = {
+            path = path,
+            method = method,
+            args = argsText,
+            result = resultText,
+            time = now,
+            count = 1,
+        }
+    end
+    state.log[#state.log + 1] = {
+        path = path,
+        method = method,
+        args = argsText,
+        result = resultText,
+        time = now,
+    }
+    if #state.log > 200 then
+        table.remove(state.log, 1)
+    end
+    state.changed = true
+    if scheduleRemoteRefresh then
+        scheduleRemoteRefresh()
+    end
+end
+
+do
+    local RemoteSection = Tabs.Remotes:Section({
+        Title = "Remote Scanner",
+        Description = "Scans ReplicatedStorage, ReplicatedFirst, Workspace and your tools for RemoteEvents and RemoteFunctions, logs live traffic and lets you fire or invoke any found remote.",
+        Icon = "radio",
+    })
+
+    local remoteStatus = RemoteSection:Paragraph({
+        Title = "Status",
+        Content = "No scan yet.",
+    })
+
+    RemoteSection:Toggle({
+        Title = "Live Remote Logger",
+        Description = "Hooks FireServer/InvokeServer and records arguments and return values for every remote call.",
+        Icon = "activity",
+        Flag = "RemoteLiveLog",
+        Default = false,
+        Callback = function(enabled)
+            remoteScanState.live = enabled
+            if enabled then
+                remoteScanLogCall = recordRemoteCall
+                local hooked = false
+                pcall(function() hooked = installSilentAimHook() end)
+                if not hooked then
+                    remoteScanLogCall = nil
+                    remoteScanState.live = false
+                    remoteStatus:SetContent("Live logger needs hookmetamethod; static scan still works.")
+                else
+                    remoteStatus:SetContent("Live logger active. Scan and play to see remote calls.")
+                end
+            else
+                remoteScanLogCall = nil
+            end
+            if scheduleRemoteRefresh then
+                scheduleRemoteRefresh()
+            end
+        end,
+    })
+
+    RemoteSection:Input({
+        Title = "Filter",
+        Description = "Filter discovered remotes by path, class, tag, arguments or return values.",
+        Icon = "search",
+        Flag = "RemoteSearch",
+        Placeholder = "battlepass, coin, tier ...",
+        Default = "",
+        Finished = false,
+        Callback = function(value)
+            remoteScanState.search = tostring(value or "")
+            if scheduleRemoteRefresh then
+                scheduleRemoteRefresh()
+            end
+        end,
+    })
+
+    local remotePick
+    remotePick = RemoteSection:Dropdown({
+        Title = "Selected Remote",
+        Description = "Pick a discovered remote to send arguments to.",
+        Flag = "RemotePick",
+        Values = {},
+        Multi = false,
+        Search = true,
+        AllowNone = true,
+        Placeholder = "Select a remote",
+        Callback = function(value)
+            remoteScanState.selectedPath = value
+        end,
+    })
+
+    RemoteSection:Input({
+        Title = "Arguments",
+        Description = "Comma separated Luau values, e.g. \"Player\", 600, true, workspace.Part.",
+        Icon = "terminal",
+        Flag = "RemoteArgs",
+        Placeholder = "\"Name\", 600, true",
+        Default = "",
+        Finished = false,
+    })
+
+    RemoteSection:Button({
+        Title = "Scan Remotes",
+        Description = "Re-scans every root and groups remotes by usefulness.",
+        Icon = "refresh-cw",
+        Style = "Primary",
+        Callback = function()
+            local count = scanRemotes()
+            remoteStatus:SetContent("Found " .. tostring(count) .. " remotes.")
+            if scheduleRemoteRefresh then
+                scheduleRemoteRefresh()
+            end
+        end,
+    })
+
+    RemoteSection:Button({
+        Title = "Copy Remote List",
+        Description = "Copies the full remote list with last seen calls to your clipboard.",
+        Icon = "copy",
+        Style = "Default",
+        Callback = function()
+            local lines = {}
+            for _, entry in ipairs(remoteScanState.remotes) do
+                local last = remoteScanState.lastCallByPath[entry.path]
+                local line = string.format("[%s %d] %s %s <%s>", entry.priority, entry.score, entry.className, entry.path, entry.tag or "")
+                if last then
+                    line = line .. " | " .. last.method .. "(" .. last.args .. ")"
+                    if last.result ~= "" then
+                        line = line .. " -> " .. last.result
+                    end
+                    if last.count > 1 then
+                        line = line .. " x" .. tostring(last.count)
+                    end
+                end
+                lines[#lines + 1] = line
+            end
+            local text = table.concat(lines, "\n")
+            local ok = false
+            if type(setclipboard) == "function" then
+                ok = pcall(setclipboard, text)
+            end
+            if not ok then
+                local genv
+                local okEnv = pcall(function() genv = type(getgenv) == "function" and getgenv() or nil end)
+                if okEnv and type(genv) == "table" and type(rawget(genv, "setclipboard")) == "function" then
+                    ok = pcall(rawget(genv, "setclipboard"), text)
+                end
+            end
+            remoteStatus:SetContent(ok and ("Copied " .. tostring(#lines) .. " remotes to clipboard.") or "Clipboard is not available.")
+        end,
+    })
+
+    RemoteSection:Button({
+        Title = "Clear Live Log",
+        Icon = "trash-2",
+        Style = "Default",
+        Callback = function()
+            remoteScanState.log = {}
+            remoteScanState.lastCallByPath = {}
+            remoteScanState.changed = true
+            if scheduleRemoteRefresh then
+                scheduleRemoteRefresh()
+            end
+        end,
+    })
+
+    local function getSelectedRemote()
+        local path = remoteScanState.selectedPath
+        if not path or path == "" then
+            remoteStatus:SetContent("Select a remote first.")
+            return nil
+        end
+        local entry = remoteScanState.byPath[path]
+        local instance = entry and entry.instance
+        if not instance or not instance.Parent then
+            remoteStatus:SetContent("Remote no longer exists. Rescan remotes.")
+            return nil
+        end
+        return instance
+    end
+
+    local function readArguments()
+        local input = ""
+        pcall(function()
+            if Options.RemoteArgs ~= nil then
+                input = tostring(Options.RemoteArgs:GetValue() or "")
+            end
+        end)
+        input = string.match(input, "^%s*(.-)%s*$") or ""
+        if input == "" then
+            return table.pack()
+        end
+        local loader
+        if type(loadstring) == "function" then
+            loader = loadstring
+        else
+            local genv
+            local okEnv = pcall(function() genv = type(getgenv) == "function" and getgenv() or nil end)
+            if okEnv and type(genv) == "table" and type(rawget(genv, "loadstring")) == "function" then
+                loader = rawget(genv, "loadstring")
+            end
+        end
+        if not loader then
+            return nil, "loadstring is not available."
+        end
+        local chunk, compileError = loader("return table.pack(" .. input .. ")")
+        if not chunk then
+            return nil, tostring(compileError)
+        end
+        local ok, pack = pcall(chunk)
+        if not ok then
+            return nil, tostring(pack)
+        end
+        if type(pack) ~= "table" then
+            return nil, "Arguments did not evaluate to a list."
+        end
+        return pack
+    end
+
+    RemoteSection:Button({
+        Title = "Fire Selected (FireServer)",
+        Description = "Fires the selected remote with the arguments above.",
+        Icon = "zap",
+        Style = "Primary",
+        Callback = function()
+            local remote = getSelectedRemote()
+            if not remote then return end
+            if remote:IsA("RemoteFunction") then
+                remoteStatus:SetContent("This is a RemoteFunction; use Invoke instead.")
+                return
+            end
+            local pack, err = readArguments()
+            if not pack then
+                remoteStatus:SetContent("Argument error: " .. tostring(err))
+                return
+            end
+            local ok, fireError = pcall(function()
+                remote:FireServer(table.unpack(pack, 1, pack.n or 0))
+            end)
+            remoteStatus:SetContent(ok and ("Fired " .. remote:GetFullName() .. " with " .. tostring(pack.n or 0) .. " args.")
+                or ("Fire failed: " .. tostring(fireError)))
+        end,
+    })
+
+    RemoteSection:Button({
+        Title = "Invoke Selected (InvokeServer)",
+        Description = "Invokes the selected RemoteFunction with the arguments above and shows the result.",
+        Icon = "play",
+        Style = "Primary",
+        Callback = function()
+            local remote = getSelectedRemote()
+            if not remote then return end
+            if not remote:IsA("RemoteFunction") then
+                remoteStatus:SetContent("This is not a RemoteFunction; use Fire instead.")
+                return
+            end
+            local pack, err = readArguments()
+            if not pack then
+                remoteStatus:SetContent("Argument error: " .. tostring(err))
+                return
+            end
+            remoteStatus:SetContent("Invoking " .. remote:GetFullName() .. " ...")
+            task.spawn(function()
+                local results = table.pack(pcall(function()
+                    return remote:InvokeServer(table.unpack(pack, 1, pack.n or 0))
+                end))
+                if not results[1] then
+                    remoteStatus:SetContent("Invoke failed: " .. tostring(results[2]))
+                    return
+                end
+                local returnPack = table.pack(table.unpack(results, 2, results.n))
+                remoteStatus:SetContent("Invoke returned: " .. formatRemotePack(returnPack))
+            end)
+        end,
+    })
+
+    local remoteListLabel = RemoteSection:Paragraph({
+        Title = "Discovered Remotes",
+        Content = "Press Scan Remotes.",
+    })
+
+    local remoteLogLabel = RemoteSection:Paragraph({
+        Title = "Live Traffic",
+        Content = "Enable Live Remote Logger to capture calls.",
+    })
+
+    local remoteRefreshPending = false
+
+    refreshRemoteDisplay = function()
+        local state = remoteScanState
+        local values = {}
+        local available = {}
+        local lines = {}
+        local shown = 0
+        local matched = 0
+        for _, entry in ipairs(state.remotes) do
+            if matchesRemoteFilter(entry) then
+                matched += 1
+                available[entry.path] = true
+                values[#values + 1] = {
+                    Title = entry.priority .. " | " .. entry.className .. " | " .. entry.path,
+                    Value = entry.path,
+                }
+                if shown < 80 then
+                    shown += 1
+                    local line = string.format("[%s %d] %s  %s", entry.priority, entry.score, entry.className, entry.path)
+                    if entry.tag and entry.tag ~= "" then
+                        line = line .. "  <" .. entry.tag .. ">"
+                    end
+                    local last = state.lastCallByPath[entry.path]
+                    if last then
+                        line = line .. "\n    " .. last.method .. "(" .. last.args .. ")"
+                        if last.result ~= "" then
+                            line = line .. " -> " .. last.result
+                        end
+                        if last.count > 1 then
+                            line = line .. "  x" .. tostring(last.count)
+                        end
+                    end
+                    lines[#lines + 1] = line
+                end
+            end
+        end
+        if remotePick then
+            remotePick:Refresh(values, true)
+            if state.selectedPath and available[state.selectedPath] then
+                remotePick:Set(state.selectedPath, true)
+            end
+        end
+        if #lines == 0 then
+            remoteListLabel:SetContent("No remotes match the current filter.")
+        else
+            local header = string.format("%d matched / %d scanned", matched, #state.remotes)
+            if matched > shown then
+                header = header .. " (showing first " .. tostring(shown) .. ")"
+            end
+            remoteListLabel:SetContent(header .. "\n\n" .. table.concat(lines, "\n"))
+        end
+        local logLines = {}
+        local logStart = math.max(1, #state.log - 29)
+        for index = #state.log, logStart, -1 do
+            local item = state.log[index]
+            local line = string.format("%s(%s)  %s", item.method, item.args, item.path)
+            if item.result ~= "" then
+                line = line .. " -> " .. item.result
+            end
+            logLines[#logLines + 1] = line
+        end
+        if #logLines == 0 then
+            remoteLogLabel:SetContent("No live calls captured yet.")
+        else
+            remoteLogLabel:SetContent(table.concat(logLines, "\n"))
+        end
+        state.changed = false
+    end
+
+    scheduleRemoteRefresh = function()
+        if remoteRefreshPending then
+            return
+        end
+        remoteRefreshPending = true
+        task.delay(0.25, function()
+            remoteRefreshPending = false
+            pcall(refreshRemoteDisplay)
+        end)
+    end
+
+    scanRemotes()
+    scheduleRemoteRefresh()
+end
+-- END REMOTE SCANNER
 
 Window:SelectTab(Tabs.Main)
 
