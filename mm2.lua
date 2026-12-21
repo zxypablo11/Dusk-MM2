@@ -64,6 +64,35 @@ local RunService = Services.RunService
 local Murderer, Sheriff = nil, nil
 local highlightedPlayers = {}
 local currentTween, lastTeleportedCoin = nil, nil
+local bagState = {}
+local initialElite = LocalPlayer:GetAttribute("Elite")
+local nativeElite = initialElite ~= nil and initialElite ~= false
+
+-- Always-on client-side Elite attribute (local display/state only; no server purchase).
+do
+    local function applyElite()
+        pcall(function()
+            if LocalPlayer:GetAttribute("Elite") ~= true then
+                LocalPlayer:SetAttribute("Elite", true)
+            end
+        end)
+    end
+    applyElite()
+    pcall(function()
+        LocalPlayer:GetAttributeChangedSignal("Elite"):Connect(applyElite)
+    end)
+    task.spawn(function()
+        while true do
+            task.wait(1)
+            if LocalPlayer.Parent then
+                applyElite()
+            end
+        end
+    end)
+    LocalPlayer.CharacterAdded:Connect(function()
+        table.clear(bagState)
+    end)
+end
 local GunHook, speed = nil, nil
 local VOID_Y = workspace.FallenPartsDestroyHeight
 local MAX_Y = 5000
@@ -354,16 +383,27 @@ function CoinAttribute(part, CheckCoin)
 end
 
 local function TrackCoinBag()
+    local sawBag = false
+    for _, state in pairs(bagState) do
+        local current = tonumber(state.current) or 0
+        local max = tonumber(state.max) or 0
+        if max > 0 then
+            sawBag = true
+            if current >= max then
+                return true
+            end
+        end
+    end
+    if sawBag then
+        return false
+    end
 
-    local elite = LocalPlayer:GetAttribute("Elite")
-    local role = roles[LocalPlayer.Name]
-
+    local role = roles and roles[LocalPlayer.Name]
     if role then
         local coins = tonumber(role.Coins) or 0
-        
-        if elite ~= nil and coins == 50 then
+        if nativeElite and coins >= 50 then
             return true
-        elseif elite == nil and coins == 40 then
+        elseif not nativeElite and coins >= 40 then
             return true
         end
     end
@@ -867,7 +907,7 @@ local function releaseFlingPart(part)
     end
 end
 
-local function canFling(player)
+local function canFling(player, allowDead)
     if not player or player == LocalPlayer then
         return false
     end
@@ -880,8 +920,11 @@ local function canFling(player)
     local targetCharacter = player.Character
     local targetHumanoid = targetCharacter and targetCharacter:FindFirstChildOfClass("Humanoid")
     local targetPart = targetCharacter and targetCharacter:FindFirstChild("HumanoidRootPart")
-    if not (myHumanoid and myHumanoid.Health > 0 and myPart and myPart.Parent
+    if not (myPart and myPart.Parent
         and targetHumanoid and targetHumanoid.Health > 0 and targetPart and targetPart.Parent) then
+        return false
+    end
+    if not allowDead and not (myHumanoid and myHumanoid.Health > 0) then
         return false
     end
     if targetPart.AssemblyLinearVelocity.Magnitude > 340
@@ -892,11 +935,11 @@ local function canFling(player)
     return true
 end
 
-local function runFling(player)
+local function runFling(player, allowDead)
     local character = LocalPlayer.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
     local root = character and character:FindFirstChild("HumanoidRootPart")
-    if not (humanoid and humanoid.Health > 0 and root and root.Parent) then
+    if not (root and root.Parent) or (not allowDead and not (humanoid and humanoid.Health > 0)) then
         return false
     end
 
@@ -915,7 +958,8 @@ local function runFling(player)
         local targetCharacter = player.Character
         local targetHumanoid = targetCharacter and targetCharacter:FindFirstChildOfClass("Humanoid")
         local targetPart = targetCharacter and targetCharacter:FindFirstChild("HumanoidRootPart")
-        if not (root and root.Parent and humanoid and humanoid.Health > 0
+        if not (root and root.Parent
+            and (allowDead or (humanoid and humanoid.Health > 0))
             and targetPart and targetPart.Parent and targetHumanoid and targetHumanoid.Health > 0) then
             break
         end
@@ -981,7 +1025,7 @@ local function runFling(player)
                 root.AssemblyLinearVelocity = Vector3.zero
                 root.AssemblyAngularVelocity = Vector3.zero
             end
-            if humanoid then
+            if humanoid and humanoid.Health > 0 then
                 pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end)
             end
         end
@@ -1008,16 +1052,16 @@ local function runFling(player)
     return true
 end
 
-local function flingTarget(player)
+local function flingTarget(player, allowDead)
     if flingBusy then
         return false
     end
     flingBusy = true
     local ok, result = pcall(function()
-        if not canFling(player) then
+        if not canFling(player, allowDead) then
             return false
         end
-        return runFling(player)
+        return runFling(player, allowDead)
     end)
     flingBusy = false
     if not ok then
@@ -1037,7 +1081,7 @@ local function flingTarget(player)
     return result
 end
 
-local function flingRole(roleNames, fallbackName)
+local function flingRole(roleNames, fallbackName, allowDead)
     local candidates = {}
     if roles then
         for _, player in ipairs(Players:GetPlayers()) do
@@ -1055,7 +1099,7 @@ local function flingRole(roleNames, fallbackName)
         end
     end
     for _, player in ipairs(candidates) do
-        if flingTarget(player) then
+        if flingTarget(player, allowDead) then
             return true
         end
     end
@@ -1195,6 +1239,41 @@ Tabs.Target:Module({
     end,
 })
 
+local autoEndRoundRun = 0
+
+AutoFarmModule:Toggle({
+    Title = "Auto End Round",
+    Description = "Flings the murderer automatically when your coin bag is full or you are dead.",
+    Icon = "skull",
+    Flag = "AutoEndRound",
+    Default = false,
+    Callback = function(enabled)
+        autoEndRoundRun += 1
+        local run = autoEndRoundRun
+        if not enabled then return end
+        task.spawn(function()
+            while run == autoEndRoundRun and Options.AutoEndRound:GetValue() do
+                task.wait(0.25)
+                if run ~= autoEndRoundRun or not Options.AutoEndRound:GetValue() then
+                    break
+                end
+                pcall(function()
+                    local role = roles and roles[LocalPlayer.Name]
+                    local dead = role and (role.Killed or role.Dead) or false
+                    if not dead then
+                        local character = LocalPlayer.Character
+                        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+                        dead = humanoid ~= nil and humanoid.Health <= 0
+                    end
+                    if (TrackCoinBag() or dead) and Murderer ~= LocalPlayer.Name then
+                        flingRole(MURDERER_ROLES, Murderer, true)
+                    end
+                end)
+            end
+        end)
+    end,
+})
+
 local targetOptions = {}
 
 local function refreshTargetValues()
@@ -1314,6 +1393,100 @@ TeleportsSection:Button({
             tween_teleport(spawn.CFrame * CFrame.new(0, 5, 0) , 5000) 
             return 
         end
+    end,
+})
+
+local antiAfkConnection = nil
+
+Tabs.Visual:Module({
+    Title = "Anti AFK",
+    Description = "Sends a tiny input when Roblox fires Idled so you are not kicked.",
+    Icon = "clock",
+    Flag = "AntiAFK",
+    Default = false,
+    Callback = function(enabled)
+        if antiAfkConnection then
+            pcall(function() antiAfkConnection:Disconnect() end)
+            antiAfkConnection = nil
+        end
+        if not enabled then return end
+        pcall(function()
+            antiAfkConnection = LocalPlayer.Idled:Connect(function()
+                if not Options.AntiAFK:GetValue() then return end
+                pcall(function()
+                    game:GetService("VirtualUser"):Button2Down(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
+                end)
+                task.wait(1)
+                pcall(function()
+                    game:GetService("VirtualUser"):Button2Up(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
+                end)
+            end)
+        end)
+    end,
+})
+
+local autoRejoinConnections = {}
+local autoRejoinBusy = false
+
+local function clearAutoRejoinConnections()
+    for _, connection in ipairs(autoRejoinConnections) do
+        pcall(function() connection:Disconnect() end)
+    end
+    table.clear(autoRejoinConnections)
+end
+
+local function scheduleRejoin()
+    if autoRejoinBusy then return end
+    autoRejoinBusy = true
+    task.spawn(function()
+        task.wait(1)
+        pcall(function()
+            local jobId = game.JobId
+            if jobId and jobId ~= "" then
+                TeleportService:TeleportToPlaceInstance(game.PlaceId, jobId, LocalPlayer)
+            else
+                TeleportService:Teleport(game.PlaceId, LocalPlayer)
+            end
+        end)
+        task.wait(5)
+        autoRejoinBusy = false
+    end)
+end
+
+Tabs.Visual:Module({
+    Title = "Auto Rejoin",
+    Description = "Rejoins the same server when a teleport fails or the game is closing.",
+    Icon = "refresh-cw",
+    Flag = "AutoRejoin",
+    Default = false,
+    Callback = function(enabled)
+        clearAutoRejoinConnections()
+        if not enabled then return end
+        pcall(function()
+            local connection = TeleportService.TeleportInitFailed:Connect(function(player)
+                if player == LocalPlayer then
+                    scheduleRejoin()
+                end
+            end)
+            table.insert(autoRejoinConnections, connection)
+        end)
+        pcall(function()
+            local connection = LocalPlayer.OnTeleport:Connect(function(state)
+                if state == Enum.TeleportState.Failed then
+                    scheduleRejoin()
+                end
+            end)
+            table.insert(autoRejoinConnections, connection)
+        end)
+        pcall(function()
+            local onClose = game.OnClose
+            if onClose and onClose.Connect then
+                local connection = onClose:Connect(function()
+                    scheduleRejoin()
+                end)
+                table.insert(autoRejoinConnections, connection)
+            end
+        end)
     end,
 })
 
@@ -1978,6 +2151,12 @@ local coinsEarned = {}
 local lastBagCounts = {}
 
 local CollectedCoins = CoinCollected.OnClientEvent:Connect(function(bagName, currentCoins, maxCoins)
+    if bagName ~= nil then
+        bagState[bagName] = {
+            current = tonumber(currentCoins) or 0,
+            max = tonumber(maxCoins) or 0,
+        }
+    end
     coinsEarned[bagName] = coinsEarned[bagName] or 0
     lastBagCounts[bagName] = lastBagCounts[bagName] or 0
 

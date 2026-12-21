@@ -21,3 +21,7 @@ The loader fetches the latest `mm2.lua` from `main` with a cache-busting paramet
 The Skinchanger applies visuals to the held weapon and to the weapon displays attached to your own character (DisplayRefKnife / DisplayRefGun).
 
 Tool details also follow the selected skin: hotbar/backpack icon, item attributes, sound overrides and custom hold animation.
+
+Main tab: Auto End Round toggle automatically flings the murderer when the coin bag is full or the local player is dead.
+Misc tab: Anti AFK and Auto Rejoin toggles.
+The client-side Elite attribute is applied automatically without a toggle.
