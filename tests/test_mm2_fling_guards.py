@@ -20,6 +20,7 @@ def extract(source, start, following):
 MOCKS = r'''
 local values, callbacks, threads = { Annoy = true, DodgeKnife = true }, {}, {}
 local flingBusy = false
+local safeFarmState = { active = false }
 local farmMoveState = { generation = 0 }
 local now = 100
 local os = { clock = function() return now end }
@@ -114,6 +115,20 @@ callbacks["Teleport To Target"]()
 assert(root.CFrame == targetRoot.CFrame)
 ''')
 
+    def test_annoy_and_manual_teleport_yield_to_active_safe_farm(self):
+        self.run_luau("annoy", '''
+callbacks.Annoy(true)
+resumeThread()
+local initial = root.CFrame
+safeFarmState.active = true
+resumeThread()
+callbacks["Teleport To Target"]()
+assert(root.CFrame == initial)
+safeFarmState.active = false
+resumeThread()
+assert(root.CFrame == targetRoot.CFrame)
+''')
+
     def test_dodge_does_not_start_during_fling(self):
         self.run_luau("dodge", '''
 callbacks.DodgeKnife(true)
@@ -127,6 +142,24 @@ resumeThread()
 assert(root.CFrame.Y == 110)
 resumeThread()
 assert(root.CFrame.Y == 10)
+''')
+
+    def test_dodge_does_not_start_or_finish_into_active_safe_farm(self):
+        self.run_luau("dodge", '''
+callbacks.DodgeKnife(true)
+resumeThread()
+local initial = root.CFrame
+safeFarmState.active = true
+resumeThread()
+assert(root.CFrame == initial)
+safeFarmState.active = false
+resumeThread()
+assert(root.CFrame.Y == 110)
+safeFarmState.active = true
+local safeFrame = vector(0, -6, 0)
+root.CFrame = safeFrame
+resumeThread()
+assert(root.CFrame == safeFrame)
 ''')
 
     def test_dodge_return_does_not_overwrite_running_or_completed_fling(self):
@@ -201,6 +234,24 @@ assert(platformReads == 0 and lastPlatformCFrame == nil)
 flingBusy = false
 resumeThread()
 assert(platformReads == 1 and lastPlatformCFrame.Y == 5)
+''')
+
+    def test_antivoid_yields_to_active_safe_farm_and_clears_old_timer(self):
+        self.run_luau("antivoid", '''
+safeFarmState.active = true
+root.Position = vector(0,-600,0)
+local safeFrame = root.CFrame
+lastPlatformCFrame = vector(10,20,30)
+outOfBoundsStart = 1
+resumeThread(); resumeThread()
+assert(outOfBoundsStart == nil and root.CFrame == safeFrame)
+assert(root.AssemblyLinearVelocity == 123 and platformReads == 0)
+root.Position = vector(0,10,0)
+resumeThread()
+assert(platformReads == 0 and lastPlatformCFrame.Y == 20)
+safeFarmState.active = false
+resumeThread()
+assert(platformReads == 1)
 ''')
 
 

@@ -35,6 +35,8 @@ All fling actions use direct character contact with repeated root placement and 
 
 Choose Safe Mode in Auto Farm's Farm Mode dropdown. The character lies horizontally beneath the map, hovers six studs below each coin and travels between coins from below. It skips coins within 35 horizontal studs of the murderer and routes that pass within 28 studs. Movement checks continue during travel, so an approaching murderer cancels the route. When no safe coin is available, it waits at its current position beneath the map. Disabling farming or changing modes restores the character and collisions.
 
+Safe Mode maintains its planned underground height and horizontal pose during movement and idle periods. Brief rotation or small position corrections retain the existing return point. Interrupted movement freezes at the last commanded height. A full bag with Auto End disabled waits underground for the next round. Annoy, target teleport, Dodge Knife and AntiVoid pause their position changes while Safe Mode owns the character. Auto End can still take over for its XP and round-end sequence.
+
 Nearest + XP Farm uses the same full-bag sequence as Auto End Round. Both share one state machine so they do not issue competing movement or fling actions. The sequence waits for server role and weapon changes, with the 60-second murderer-fling fallback measured from its start.
 
 Safe Mode coin pickup retries root-to-coin firetouchinterest attempts at six studs below the coin, using 0 then 1 after 0.06 seconds. It respects the Collected attribute and temporarily skips unconfirmed pickups after the retry budget is exhausted.

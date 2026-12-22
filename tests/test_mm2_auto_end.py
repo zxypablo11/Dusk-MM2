@@ -124,11 +124,21 @@ assert(calls.restore == 0 and calls.destroy == 0 and calls.safe == 0)
     def test_full_bag_preserves_normal_reset_and_xp_modes(self):
         self.run_luau('''
 values.AutoEndRound = false
+values.Mode = "Nearest"
 AutoFarm()
 assert(calls.reset == 1)
 values.Mode = "Nearest + XP Farm"
 AutoFarm()
 assert(calls.xp == 1 and calls.reset == 1)
+''', (AUTO_FARM,))
+
+    def test_safe_full_bag_without_auto_end_keeps_hovering(self):
+        self.run_luau('''
+values.AutoEndRound = false
+values.Mode = "Safe Mode"
+for _ = 1, 3 do AutoFarm() end
+assert(calls.safe == 3)
+assert(calls.reset == 0 and calls.restore == 0 and calls.destroy == 0 and calls.xp == 0)
 ''', (AUTO_FARM,))
 
     def test_farm_is_suspended_during_fling_and_resumes_after(self):

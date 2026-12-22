@@ -1419,7 +1419,10 @@ end
 local safeFarmState = {
     active = false,
     character = nil,
+    root = nil,
     home = nil,
+    holdY = nil,
+    travel = nil,
     lastPosition = nil,
     updatedAt = nil,
     platformStand = nil,
@@ -1513,7 +1516,10 @@ end
 local function clearSafeFarmState()
     safeFarmState.active = false
     safeFarmState.character = nil
+    safeFarmState.root = nil
     safeFarmState.home = nil
+    safeFarmState.holdY = nil
+    safeFarmState.travel = nil
     safeFarmState.lastPosition = nil
     safeFarmState.updatedAt = nil
     safeFarmState.platformStand = nil
@@ -1521,6 +1527,22 @@ local function clearSafeFarmState()
     safeFarmState.walkSpeed = nil
     safeFarmState.jumpPower = nil
     safeFarmState.jumpHeight = nil
+end
+
+local function safeFarmHeight(now)
+    local travel = safeFarmState.travel
+    if not travel then
+        return safeFarmState.holdY
+    end
+    if travel.move.PlaybackState == Enum.PlaybackState.Completed then
+        return travel.toY
+    end
+    if travel.move ~= currentTween or travel.move.PlaybackState ~= Enum.PlaybackState.Playing then
+        return travel.lastY or travel.fromY
+    end
+    local alpha = math.clamp((now - travel.startedAt) / travel.duration, 0, 1)
+    travel.lastY = travel.fromY + (travel.toY - travel.fromY) * alpha
+    return travel.lastY
 end
 
 local function restoreSafeFarm()
@@ -1536,7 +1558,7 @@ local function restoreSafeFarm()
     if state.character == character and character then
         local root = character:FindFirstChild("HumanoidRootPart")
         local humanoid = character:FindFirstChildOfClass("Humanoid")
-        if root then
+        if root and root == state.root then
             if state.home then
                 root.CFrame = state.home
             end
@@ -1562,39 +1584,49 @@ local function restoreSafeFarm()
 end
 
 local function applySafeFarm(character, humanoid, root)
-    if not (character and humanoid and root) or humanoid.Health <= 0 then
+    if not (character and humanoid and root) or humanoid.Health <= 0
+        or LocalPlayer.Character ~= character or character:FindFirstChild("HumanoidRootPart") ~= root then
         return
     end
     BodyVelocity()
     applyFarmNoclip(character)
     local now = os.clock()
-    local newCharacter = safeFarmState.character ~= character
+    local changedHumanoid = safeFarmState.character ~= character or not safeFarmState.active
+    local newCharacter = changedHumanoid or safeFarmState.root ~= root
     local elapsed = safeFarmState.updatedAt and math.max(0, now - safeFarmState.updatedAt) or 0
     local lastPosition = safeFarmState.lastPosition
-    local upright = math.abs(root.CFrame.UpVector.Y) > 0.5
-    local relocated = not newCharacter and (upright or (lastPosition
-        and (root.Position - lastPosition).Magnitude > math.max(12, elapsed * SAFE_FARM_MOVE_SPEED * 2 + 4)))
+    local relocated = not newCharacter and lastPosition
+        and (root.Position - lastPosition).Magnitude > math.max(12, elapsed * SAFE_FARM_MOVE_SPEED * 2 + 4)
     if newCharacter then
-        if safeFarmState.active then
+        if changedHumanoid and safeFarmState.active then
             clearSafeFarmState()
         end
         safeFarmState.character = character
+        safeFarmState.root = root
         safeFarmState.home = root.CFrame
-        safeFarmState.platformStand = humanoid.PlatformStand
-        safeFarmState.autoRotate = humanoid.AutoRotate
-        safeFarmState.walkSpeed = humanoid.WalkSpeed
-        safeFarmState.jumpPower = humanoid.JumpPower
-        safeFarmState.jumpHeight = humanoid.JumpHeight
+        if changedHumanoid then
+            safeFarmState.platformStand = humanoid.PlatformStand
+            safeFarmState.autoRotate = humanoid.AutoRotate
+            safeFarmState.walkSpeed = humanoid.WalkSpeed
+            safeFarmState.jumpPower = humanoid.JumpPower
+            safeFarmState.jumpHeight = humanoid.JumpHeight
+        end
         safeFarmState.active = true
     end
     if newCharacter or relocated then
+        local invalidated = false
         if currentTween then
             pcall(function() currentTween:Cancel() end)
             currentTween = nil
             farmMoveState.generation += 1
+            invalidated = true
+        end
+        if not invalidated and (relocated or (newCharacter and not changedHumanoid)) then
+            farmMoveState.generation += 1
         end
         -- A server spawn replaces the return point and starts a fresh descent.
         safeFarmState.home = root.CFrame
+        safeFarmState.travel = nil
         lastTeleportedCoin = nil
         resetSafeTouchState()
         table.clear(safeCoinCooldowns)
@@ -1609,6 +1641,7 @@ local function applySafeFarm(character, humanoid, root)
         if okFloor and floor then
             underY = floor.Position.Y - SAFE_FARM_UNDER_OFFSET
         end
+        safeFarmState.holdY = underY
         root.CFrame = CFrame.new(root.Position.X, underY, root.Position.Z)
             * CFrame.Angles(-math.pi / 2, 0, 0)
         root.AssemblyLinearVelocity = Vector3.zero
@@ -1616,10 +1649,12 @@ local function applySafeFarm(character, humanoid, root)
     end
     pcall(function() humanoid.PlatformStand = true end)
     pcall(function() humanoid.AutoRotate = false end)
+    pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.Physics) end)
+    root.AssemblyLinearVelocity = Vector3.zero
     root.AssemblyAngularVelocity = Vector3.zero
-    if not currentTween then
-        root.CFrame = CFrame.new(root.Position) * CFrame.Angles(-math.pi / 2, 0, 0)
-    end
+    -- Keep the commanded depth through small server corrections and active tweens.
+    local height = safeFarmHeight(now) or root.Position.Y
+    root.CFrame = CFrame.new(root.Position.X, height, root.Position.Z) * CFrame.Angles(-math.pi / 2, 0, 0)
     safeFarmState.lastPosition = root.Position
     safeFarmState.updatedAt = now
 end
@@ -2204,6 +2239,10 @@ local function safeFarmTravel(destination, humanoidRootPart, moveSpeed, safeOrie
                 and not safeCoinPosition(coinPosition, humanoidRootPart.Position, murdererPosition) then
                 return false
             end
+            if safeFarmState.active then
+                applySafeFarm(character, humanoid, humanoidRootPart)
+                if generation ~= farmMoveState.generation then return false end
+            end
         end
         local alpha = hop / hops
         local hopPosition = startPosition:Lerp(destination, alpha)
@@ -2215,11 +2254,24 @@ local function safeFarmTravel(destination, humanoidRootPart, moveSpeed, safeOrie
             hopFrame = hopFrame * CFrame.Angles(-math.pi / 2, 0, 0)
         end
         local jitter = 0.86 + math.random() * 0.14
-        local move = tween_teleport(hopFrame, math.max(12, moveSpeed * jitter), false, false)
+        local hopSpeed = math.max(12, moveSpeed * jitter)
+        local fromY, startedAt = humanoidRootPart.Position.Y, os.clock()
+        local duration = math.clamp((humanoidRootPart.Position - hopPosition).Magnitude / hopSpeed, 0.15, 5)
+        local move = tween_teleport(hopFrame, hopSpeed, false, false)
         if not move then
             return false
         end
+        local travel
+        if safeOrientation and safeFarmState.active and safeFarmState.root == humanoidRootPart then
+            travel = { move = move, fromY = fromY, toY = hopPosition.Y, startedAt = startedAt, duration = duration }
+            safeFarmState.holdY = fromY
+            safeFarmState.travel = travel
+        end
         local finished = waitForFarmTween(move, character, 25, generation, safeOrientation, targetCoin)
+        if travel and safeFarmState.travel == travel then
+            safeFarmState.holdY = finished and hopPosition.Y or safeFarmHeight(os.clock())
+            safeFarmState.travel = nil
+        end
         if not finished then
             cancelFarmTween(move)
             return false
@@ -2325,6 +2377,12 @@ local function AutoFarm()
         if TrackCoinBag() and Options.AutoEndRound and Options.AutoEndRound:GetValue()
             and findMurdererPlayer() then
             -- The round-end worker owns the XP sequence in every farm mode.
+            return
+        end
+
+        if safeMode and TrackCoinBag() then
+            -- A full bag stays below ground until Auto End takes ownership or the round changes.
+            applySafeFarm(character, humanoid, humanoidRootPart)
             return
         end
 
@@ -3046,7 +3104,7 @@ Tabs.Target:Module({
         task.spawn(function()
             repeat task.wait()
                 local success, err = pcall(function()
-                    if flingBusy then return end
+                    if flingBusy or safeFarmState.active then return end
                     local character = game.Players.LocalPlayer.Character
                     if not character or not character:FindFirstChild("HumanoidRootPart") then
                         return
@@ -3069,7 +3127,7 @@ TargetSection:Button({
     Icon = "navigation",
     Style = "Primary",
     Callback = function()
-        if flingBusy then return end
+        if flingBusy or safeFarmState.active then return end
         local character = game.Players.LocalPlayer.Character
         if not character or not character:FindFirstChild("HumanoidRootPart") then
             return
@@ -3225,7 +3283,7 @@ Tabs.Main:Module({
         task.spawn(function()
             repeat task.wait()
                 pcall(function()
-                    if flingBusy then return end
+                    if flingBusy or safeFarmState.active then return end
                     for _, child in ipairs(workspace:GetChildren()) do
                         if child.Name == "ThrowingKnife" then
                             local bladePosition = child:FindFirstChild("BladePosition")
@@ -3242,7 +3300,7 @@ Tabs.Main:Module({
                                     wait(.2)
 
                                     -- A completed fling or respawn invalidates the delayed return too.
-                                    if flingBusy or generation ~= farmMoveState.generation
+                                    if flingBusy or safeFarmState.active or generation ~= farmMoveState.generation
                                         or LocalPlayer.Character ~= character or not root.Parent
                                         or character:FindFirstChild("HumanoidRootPart") ~= root then
                                         return
@@ -6697,7 +6755,7 @@ while task.wait(0.1) do
     local character = LocalPlayer.Character
     local root = character and character:FindFirstChild("HumanoidRootPart")
 
-    if flingBusy then
+    if flingBusy or safeFarmState.active then
         outOfBoundsStart = nil
     elseif root then
         local y = root.Position.Y

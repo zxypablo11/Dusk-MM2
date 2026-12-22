@@ -35,6 +35,8 @@ def extract_function(source, name):
 
 
 MOCKS = r'''
+local testClock = 100
+local os = {clock=function() return testClock end}
 local Vector3 = {}
 local vectorMethods = {}
 local vectorMeta = {
@@ -72,7 +74,7 @@ function CFrame.Angles(pitch, yaw, roll)
 end
 local Enum = {
     PlaybackState={Playing="Playing", Completed="Completed", Cancelled="Cancelled"},
-    HumanoidStateType={GettingUp="GettingUp"},
+    HumanoidStateType={GettingUp="GettingUp", Physics="Physics"},
     RaycastFilterType={Exclude="Exclude"},
 }
 local function option(value)
@@ -118,10 +120,10 @@ local function makeCharacter(position)
     data.IsA = function(_, kind) return kind == "BasePart" end
     local humanoid = {Health=100, PlatformStand=false, AutoRotate=true, WalkSpeed=16, JumpPower=50, JumpHeight=7.2}
     function humanoid:ChangeState(state) self.state = state end
-    local character = {}
-    function character:FindFirstChild(name) return name == "HumanoidRootPart" and root or nil end
+    local character = {root=root}
+    function character:FindFirstChild(name) return name == "HumanoidRootPart" and self.root or nil end
     function character:FindFirstChildOfClass(name) return name == "Humanoid" and humanoid or nil end
-    function character:GetDescendants() return {root} end
+    function character:GetDescendants() return {self.root} end
     return character, humanoid, root
 end
 local character, humanoid, root = makeCharacter(Vector3.new(0, 20, 0))
@@ -172,6 +174,7 @@ local function tween_teleport(frame, speed)
     tweenFrames[#tweenFrames+1] = frame
     pendingFrame = frame
     local move = makeMove()
+    move.duration = math.clamp((frame.Position-root.Position).Magnitude / speed,0.15,5)
     currentTween = move
     return move
 end
@@ -187,7 +190,7 @@ local function near(a, b) assert(math.abs(a-b) < 0.00001, tostring(a).." ~= "..t
 FUNCTIONS = (
     "applyFarmNoclip", "restoreFarmCollisions", "isSafeFarmMode",
     "getCoinPosition", "horizontalDistance", "pointSegmentDistance2D",
-    "safeCoinPosition", "findCoin", "clearSafeFarmState", "restoreSafeFarm",
+    "safeCoinPosition", "findCoin", "clearSafeFarmState", "safeFarmHeight", "restoreSafeFarm",
     "applySafeFarm", "isFiniteVector3", "waitForFarmTween",
     "cancelFarmTween", "safeFarmTravel",
 )
@@ -291,6 +294,167 @@ restoreSafeFarm()
 assert(root.CFrame == home and root.CanCollide == true)
 assert(humanoid.PlatformStand == false and humanoid.AutoRotate == true)
 assert(safeFarmState.lastPosition == nil and safeFarmState.updatedAt == nil)
+''')
+
+    def test_rotation_only_never_rebases_or_cancels_current_tween(self):
+        self.run_luau(r'''
+applySafeFarm(character, humanoid, root)
+local home = safeFarmState.home
+local move = makeMove()
+currentTween = move
+lastTeleportedCoin = coin
+safeCoinCooldowns[coin] = testClock + 8
+root.CFrame = CFrame.new(root.Position)
+applySafeFarm(character, humanoid, root)
+near(root.Position.Y, 14)
+near(root.CFrame.Pitch, -math.pi/2)
+assert(currentTween == move and move.PlaybackState == Enum.PlaybackState.Playing)
+assert(safeFarmState.home == home and farmMoveState.generation == 1)
+assert(lastTeleportedCoin == coin and safeCoinCooldowns[coin] == testClock+8)
+assert(raycasts == 1)
+''')
+
+    def test_repeated_idle_vertical_corrections_and_tilts_do_not_drift(self):
+        self.run_luau(r'''
+raycastFloor = 17
+applySafeFarm(character, humanoid, root)
+local home = safeFarmState.home
+near(root.Position.Y, 11)
+for step = 1, 30 do
+    testClock += 1/60
+    root.CFrame = CFrame.new(root.Position.X, 19, root.Position.Z)
+        * CFrame.Angles(step%2 == 0 and 0 or -math.pi/2,0,0)
+    applySafeFarm(character, humanoid, root)
+    near(root.Position.Y, 11)
+    near(root.CFrame.Pitch, -math.pi/2)
+    assert(safeFarmState.home == home and safeFarmState.holdY == 11)
+    assert(farmMoveState.generation == 1 and raycasts == 1)
+end
+restoreSafeFarm()
+assert(root.CFrame == home)
+''')
+
+    def test_inflight_vertical_correction_uses_scheduled_height_and_keeps_trip(self):
+        self.run_luau(r'''
+applySafeFarm(character, humanoid, root)
+local home = safeFarmState.home
+local move = makeMove()
+currentTween = move
+safeFarmState.travel = {move=move,fromY=14,toY=22,startedAt=testClock,duration=4}
+lastTeleportedCoin = coin
+for step = 1, 20 do
+    testClock += 0.1
+    local expectedY = 14 + step*0.2
+    root.CFrame = CFrame.new(root.Position.X, expectedY+8, root.Position.Z)
+    root.AssemblyLinearVelocity = Vector3.new(0,100,0)
+    root.AssemblyAngularVelocity = Vector3.new(10,10,10)
+    applySafeFarm(character, humanoid, root)
+    near(root.Position.Y, expectedY)
+    near(root.CFrame.Pitch, -math.pi/2)
+    near(root.AssemblyLinearVelocity.Magnitude, 0)
+    near(root.AssemblyAngularVelocity.Magnitude, 0)
+    assert(safeFarmState.home == home and lastTeleportedCoin == coin)
+    assert(currentTween == move and move.PlaybackState == Enum.PlaybackState.Playing)
+    assert(farmMoveState.generation == 1 and raycasts == 1)
+end
+''')
+
+    def test_replaced_root_in_same_character_gets_fresh_safe_entry(self):
+        self.run_luau(r'''
+applySafeFarm(character, humanoid, root)
+local originalRoot = root
+local replacementCharacter, _, replacementRoot = makeCharacter(Vector3.new(500,80,500))
+character.root = replacementRoot
+local spawn = replacementRoot.CFrame
+applySafeFarm(character, humanoid, replacementRoot)
+near(replacementRoot.Position.Y, 74)
+assert(safeFarmState.root == replacementRoot and safeFarmState.home == spawn)
+applySafeFarm(character, humanoid, replacementRoot)
+near(replacementRoot.Position.Y, 74)
+restoreSafeFarm()
+assert(replacementRoot.CFrame == spawn)
+near(originalRoot.Position.Y,14)
+''')
+
+    def test_cancelled_and_replaced_tweens_freeze_last_commanded_height(self):
+        for interruption in ("move:Cancel(); currentTween = nil", "currentTween = makeMove()"):
+            with self.subTest(interruption=interruption):
+                self.run_luau(r'''
+applySafeFarm(character, humanoid, root)
+local home = safeFarmState.home
+local move = makeMove()
+currentTween = move
+safeFarmState.travel = {move=move,fromY=14,toY=22,startedAt=testClock,duration=4}
+testClock += 0.2
+applySafeFarm(character, humanoid, root)
+near(root.Position.Y,14.4)
+''' + interruption + r'''
+testClock += 3
+applySafeFarm(character, humanoid, root)
+near(root.Position.Y,14.4)
+testClock += 10
+applySafeFarm(character, humanoid, root)
+near(root.Position.Y,14.4)
+assert(safeFarmState.home == home and farmMoveState.generation == 1)
+''')
+
+    def test_real_cancelled_trip_releases_plan_without_height_drift(self):
+        self.run_luau(r'''
+applySafeFarm(character, humanoid, root)
+local home = safeFarmState.home
+coin.Position = Vector3.new(90,28,0)
+local frozenY
+waitHook = function(duration)
+    assert(duration == nil)
+    local travel = safeFarmState.travel
+    assert(travel and travel.move == currentTween)
+    near(travel.duration,currentTween.duration)
+    testClock += 0.1
+    frozenY = travel.fromY + (travel.toY-travel.fromY) * 0.1/travel.duration
+    root.CFrame = CFrame.new(root.Position.X,frozenY+8,root.Position.Z)
+    applySafeFarm(character,humanoid,root)
+    near(root.Position.Y,frozenY)
+    currentTween:Cancel()
+    currentTween = nil
+end
+assert(not safeFarmTravel(Vector3.new(90,22,0),root,32,true,coin))
+assert(safeFarmState.travel == nil and safeFarmState.home == home)
+near(safeFarmState.holdY,frozenY)
+testClock += 5
+applySafeFarm(character,humanoid,root)
+near(root.Position.Y,frozenY)
+near(root.CFrame.Pitch,-math.pi/2)
+''')
+
+    def test_restore_does_not_move_an_unobserved_replacement_root(self):
+        self.run_luau(r'''
+applySafeFarm(character,humanoid,root)
+local _,_,replacement = makeCharacter(Vector3.new(500,80,500))
+character.root = replacement
+local replacementFrame = replacement.CFrame
+replacement.AssemblyLinearVelocity = Vector3.new(1,2,3)
+restoreSafeFarm()
+assert(replacement.CFrame == replacementFrame)
+near(replacement.AssemblyLinearVelocity.Y,2)
+assert(not safeFarmState.active and safeFarmState.root == nil)
+''')
+
+    def test_relocation_between_hops_invalidates_the_previous_trip(self):
+        self.run_luau(r'''
+applySafeFarm(character,humanoid,root)
+coin.Position = Vector3.new(270,20,0)
+waitHook = function(duration)
+    if duration == nil then
+        completeTween()
+    else
+        root.CFrame = CFrame.new(500,80,500)
+        applySafeFarm(character,humanoid,root)
+    end
+end
+assert(not safeFarmTravel(Vector3.new(270,14,0),root,32,true,coin))
+assert(#tweenFrames == 1 and farmMoveState.generation == 2)
+near(root.Position.Y,74)
+near(safeFarmState.home.Position.Y,80)
 ''')
 
     def test_server_spawn_rebases_return_point_and_cancels_old_trip(self):
