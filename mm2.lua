@@ -186,6 +186,7 @@ local Murderer, Sheriff = nil, nil
 local roles = {}
 local highlightedPlayers = {}
 local currentTween, lastTeleportedCoin = nil, nil
+local flingBusy = false
 local bagState = {}
 local initialElite = LocalPlayer:GetAttribute("Elite")
 local nativeElite = initialElite ~= nil and initialElite ~= false
@@ -222,7 +223,7 @@ local LIMIT_TIME = 5
 local outOfBoundsStart = nil
 local lastPlatformCFrame = nil
 
--- Winter palette + glass styling. ThemeOverrides is reapplied on every load.
+-- Winter is a separate preset in the existing Settings appearance dropdown.
 local WINTER_THEME = {
     Accent = Color3.fromRGB(125, 211, 252),
     AccentAlt = Color3.fromRGB(167, 139, 250),
@@ -254,6 +255,14 @@ local WINTER_THEME = {
     AnimatedTitle = true,
 }
 
+do
+    local presets = OasisUI.Theme.Presets
+    presets.Winter = WINTER_THEME
+    if not table.find(presets.Order, "Winter") then
+        table.insert(presets.Order, "Winter")
+    end
+end
+
 local Window = OasisUI:CreateWindow({
     Title = "Dusk",
     Icon = "sparkles",
@@ -261,7 +270,6 @@ local Window = OasisUI:CreateWindow({
     Size = size,
     MinSize = Vector2.new(500, 350),
     Theme = "Midnight",
-    ThemeOverrides = WINTER_THEME,
     ToggleKey = Enum.KeyCode.LeftControl,
     DefaultConfig = tostring(game.PlaceId),
     AutoSave = true,
@@ -294,8 +302,28 @@ do
     end
 end
 
--- Snowfall drifting down through the header.
+-- Snowfall belongs to Winter and releases its connections with the window.
 do
+    local theme = OasisUI.Theme
+    local preset = theme.Presets[theme.Palette]
+    local legacyWinter = theme.Palette ~= "Winter" and type(preset) == "table"
+    for _, key in ipairs(theme.PaletteKeys) do
+        if theme.Current[key] ~= WINTER_THEME[key] then
+            legacyWinter = false
+            break
+        end
+    end
+    if legacyWinter then
+        -- Older versions saved Winter's overrides under every selected preset.
+        local patch = table.clone(preset)
+        for key, value in pairs(theme.StyleDefaults) do
+            if theme.Current[key] == WINTER_THEME[key] then
+                patch[key] = value
+            end
+        end
+        OasisUI:SetThemeValues(patch)
+    end
+
     local SnowFall = 84
     local snowLayer = Instance.new("Frame")
     snowLayer.Name = "Snowfall"
@@ -303,6 +331,7 @@ do
     snowLayer.Size = UDim2.fromScale(1, 1)
     snowLayer.ZIndex = 5
     snowLayer.Active = false
+    snowLayer.Visible = theme.Palette == "Winter"
     snowLayer.Parent = Window.Topbar
 
     local rng = Random.new()
@@ -333,9 +362,36 @@ do
         })
     end
 
+    local previousPalette = theme.Palette
+    local regularStyle = table.clone(theme.StyleDefaults)
+    local function updateWinter(patch)
+        local palette = theme.Palette
+        local leavingWinter = previousPalette == "Winter" and palette ~= "Winter"
+        previousPalette = palette
+        snowLayer.Visible = palette == "Winter"
+        if leavingWinter then
+            local restore = {}
+            for key, value in pairs(regularStyle) do
+                if type(patch) ~= "table" or patch[key] == nil then
+                    restore[key] = value
+                end
+            end
+            if next(restore) then
+                OasisUI:SetThemeValues(restore)
+            end
+        end
+        if palette ~= "Winter" then
+            for key in pairs(theme.StyleDefaults) do
+                regularStyle[key] = theme.Current[key]
+            end
+        end
+    end
+    updateWinter()
+    Window.Maid:Give(theme.Changed:Connect(updateWinter))
+
     local elapsed = 0
-    RunService.RenderStepped:Connect(function(dt)
-        if not Window.Visible or not Window.Root.Visible then return end
+    Window.Maid:Give(RunService.RenderStepped:Connect(function(dt)
+        if not snowLayer.Visible or not Window.Visible or not Window.Root.Visible then return end
         elapsed = elapsed + dt
         local width = Window.Topbar.AbsoluteSize.X / math.max(Window:GetScale(), 0.01)
         if width <= 0 then width = 580 end
@@ -351,7 +407,7 @@ do
             f.frame.Position = UDim2.fromOffset(px, py)
             f.frame.BackgroundTransparency = 1 - f.alpha * fade
         end
-    end)
+    end))
 end
 
 local Tabs = {
@@ -362,7 +418,6 @@ local Tabs = {
     Tracker = Window:Tab({ Title = "Webhook", Icon = "send" }),
     Player = Window:Tab({ Title = "Player", Icon = "user" }),
     Skinchanger = Window:Tab({ Title = "Skinchanger", Icon = "paintbrush" }),
-    Remotes = Window:Tab({ Title = "Remotes", Icon = "radio" }),
     Settings = Window.SettingsTab,
 }
 
@@ -1156,7 +1211,6 @@ function ShootMurderer(forceBlatant)
 end
 
 local silentAimHookInstalled = false
-local remoteScanLogCall = nil
 
 local function installSilentAimHook()
     if silentAimHookInstalled then
@@ -1201,27 +1255,8 @@ local function installSilentAimHook()
                         args[2] = targetCFrame.Position
                     end
                     local outCount = math.max(2, argCount)
-                    local results = table.pack(oldNamecall(self, table.unpack(args, 1, outCount)))
-                    if remoteScanLogCall ~= nil then
-                        pcall(remoteScanLogCall, self, method, table.pack(table.unpack(args, 1, outCount)), results)
-                    end
-                    return table.unpack(results, 1, results.n)
+                    return oldNamecall(self, table.unpack(args, 1, outCount))
                 end
-                local results = table.pack(oldNamecall(self, ...))
-                if remoteScanLogCall ~= nil then
-                    pcall(remoteScanLogCall, self, method, table.pack(...), results)
-                end
-                return table.unpack(results, 1, results.n)
-            end
-            if isRemote and remoteScanLogCall ~= nil then
-                if method == "InvokeServer" or method == "Invoke" then
-                    local results = table.pack(oldNamecall(self, ...))
-                    pcall(remoteScanLogCall, self, method, table.pack(...), results)
-                    return table.unpack(results, 1, results.n)
-                end
-                local results = table.pack(oldNamecall(self, ...))
-                pcall(remoteScanLogCall, self, method, table.pack(...), nil)
-                return table.unpack(results, 1, results.n)
             end
         end
         return oldNamecall(self, ...)
@@ -1301,6 +1336,8 @@ local FARM_LOBBY_RESET_INTERVAL = 2.5
 local lastLobbyResetAt = 0
 
 local farmMoveState = {
+    generation = 0,
+    collisions = setmetatable({}, { __mode = "k" }),
     character = nil,
     characterAt = 0,
     lastMoveAt = 0,
@@ -1309,6 +1346,26 @@ local farmMoveState = {
     lastPositionAt = 0,
     unstableUntil = 0,
 }
+
+local function applyFarmNoclip(character)
+    for _, part in ipairs(character:GetDescendants()) do
+        if part:IsA("BasePart") then
+            if farmMoveState.collisions[part] == nil then
+                farmMoveState.collisions[part] = part.CanCollide
+            end
+            part.CanCollide = false
+        end
+    end
+end
+
+local function restoreFarmCollisions()
+    for part, canCollide in pairs(farmMoveState.collisions) do
+        if part.Parent then
+            part.CanCollide = canCollide
+        end
+    end
+    table.clear(farmMoveState.collisions)
+end
 
 local function resetCharacter()
     pcall(function()
@@ -1355,10 +1412,16 @@ local SAFE_FARM_COIN_RADIUS = 35
 local SAFE_FARM_PATH_RADIUS = 28
 local SAFE_FARM_UNDER_OFFSET = 6
 
+local function isSafeFarmMode()
+    return Options.Mode ~= nil and Options.Mode:GetValue() == "Safe Mode"
+end
+
 local safeFarmState = {
     active = false,
     character = nil,
     home = nil,
+    lastPosition = nil,
+    updatedAt = nil,
     platformStand = nil,
     autoRotate = nil,
     walkSpeed = nil,
@@ -1435,6 +1498,12 @@ local function safeCoinPosition(coinPosition, myPosition, murdererPosition)
     if horizontalDistance(coinPosition, murdererPosition) < SAFE_FARM_COIN_RADIUS then
         return false
     end
+    if horizontalDistance(myPosition, murdererPosition) < SAFE_FARM_PATH_RADIUS then
+        local away = Vector3.new(myPosition.X - murdererPosition.X, 0, myPosition.Z - murdererPosition.Z)
+        local travel = Vector3.new(coinPosition.X - myPosition.X, 0, coinPosition.Z - myPosition.Z)
+        -- Permit escape from an already unsafe starting point.
+        return away.Magnitude > 0.01 and away:Dot(travel) >= 0
+    end
     if pointSegmentDistance2D(murdererPosition, myPosition, coinPosition) < SAFE_FARM_PATH_RADIUS then
         return false
     end
@@ -1445,6 +1514,8 @@ local function clearSafeFarmState()
     safeFarmState.active = false
     safeFarmState.character = nil
     safeFarmState.home = nil
+    safeFarmState.lastPosition = nil
+    safeFarmState.updatedAt = nil
     safeFarmState.platformStand = nil
     safeFarmState.autoRotate = nil
     safeFarmState.walkSpeed = nil
@@ -1486,14 +1557,24 @@ local function restoreSafeFarm()
     resetSafeTouchState()
     table.clear(safeCoinCooldowns)
     clearSafeFarmState()
+    restoreFarmCollisions()
     lastTeleportedCoin = nil
 end
 
 local function applySafeFarm(character, humanoid, root)
-    if not (character and humanoid and root) then
+    if not (character and humanoid and root) or humanoid.Health <= 0 then
         return
     end
-    if safeFarmState.character ~= character then
+    BodyVelocity()
+    applyFarmNoclip(character)
+    local now = os.clock()
+    local newCharacter = safeFarmState.character ~= character
+    local elapsed = safeFarmState.updatedAt and math.max(0, now - safeFarmState.updatedAt) or 0
+    local lastPosition = safeFarmState.lastPosition
+    local upright = math.abs(root.CFrame.UpVector.Y) > 0.5
+    local relocated = not newCharacter and (upright or (lastPosition
+        and (root.Position - lastPosition).Magnitude > math.max(12, elapsed * SAFE_FARM_MOVE_SPEED * 2 + 4)))
+    if newCharacter then
         if safeFarmState.active then
             clearSafeFarmState()
         end
@@ -1505,14 +1586,42 @@ local function applySafeFarm(character, humanoid, root)
         safeFarmState.jumpPower = humanoid.JumpPower
         safeFarmState.jumpHeight = humanoid.JumpHeight
         safeFarmState.active = true
+    end
+    if newCharacter or relocated then
+        if currentTween then
+            pcall(function() currentTween:Cancel() end)
+            currentTween = nil
+            farmMoveState.generation += 1
+        end
+        -- A server spawn replaces the return point and starts a fresh descent.
+        safeFarmState.home = root.CFrame
         lastTeleportedCoin = nil
-        root.CFrame = CFrame.new(root.Position.X, root.Position.Y - SAFE_FARM_UNDER_OFFSET, root.Position.Z)
+        resetSafeTouchState()
+        table.clear(safeCoinCooldowns)
+        local underY = root.Position.Y - SAFE_FARM_UNDER_OFFSET
+        local okFloor, floor = pcall(function()
+            local params = RaycastParams.new()
+            params.FilterType = Enum.RaycastFilterType.Exclude
+            params.FilterDescendantsInstances = { character }
+            params.RespectCanCollide = true
+            return workspace:Raycast(root.Position, Vector3.new(0, -64, 0), params)
+        end)
+        if okFloor and floor then
+            underY = floor.Position.Y - SAFE_FARM_UNDER_OFFSET
+        end
+        root.CFrame = CFrame.new(root.Position.X, underY, root.Position.Z)
             * CFrame.Angles(-math.pi / 2, 0, 0)
         root.AssemblyLinearVelocity = Vector3.zero
         root.AssemblyAngularVelocity = Vector3.zero
     end
     pcall(function() humanoid.PlatformStand = true end)
     pcall(function() humanoid.AutoRotate = false end)
+    root.AssemblyAngularVelocity = Vector3.zero
+    if not currentTween then
+        root.CFrame = CFrame.new(root.Position) * CFrame.Angles(-math.pi / 2, 0, 0)
+    end
+    safeFarmState.lastPosition = root.Position
+    safeFarmState.updatedAt = now
 end
 
 local function safeCollectCoin(coin, humanoidRootPart, now)
@@ -1692,7 +1801,7 @@ local function handleXpBagFull(character, humanoid, humanoidRootPart)
     if xpFullState.character ~= character then
         clearXpFullState(character)
     end
-    if xpFullState.completed or not humanoid or not humanoidRootPart or humanoid.Health <= 0 then
+    if xpFullState.completed then
         return true
     end
     local now = os.clock()
@@ -1701,9 +1810,10 @@ local function handleXpBagFull(character, humanoid, humanoidRootPart)
         xpFullState.completed = false
         xpFullState.startedAt = now
         xpFullState.lastAction = 0
-        xpFullState.lastFlingAt = 0
+        xpFullState.lastFlingAt = -math.huge
         xpFullState.flingAttempts = 0
         xpFullState.stage = "start"
+        farmMoveState.generation += 1
         if safeFarmState.active then
             restoreSafeFarm()
         end
@@ -1720,7 +1830,6 @@ local function handleXpBagFull(character, humanoid, humanoidRootPart)
         xpFullState.completed = true
         xpFullState.active = false
         xpFullState.stage = "done"
-        resetCharacter()
         return true
     end
     local murdererCharacter = murderer.Character
@@ -1732,17 +1841,29 @@ local function handleXpBagFull(character, humanoid, humanoidRootPart)
         return true
     end
 
+    local dead = not humanoid or humanoid.Health <= 0
+        or roleDead(roles and roles[LocalPlayer.Name])
+        or LocalPlayer:GetAttribute("Alive") == false
+    if dead or now - xpFullState.startedAt >= 60 or xpFullState.stage == "fallback_murderer" then
+        if xpFullState.stage ~= "fallback_murderer" then
+            xpFullState.stage = "fallback_murderer"
+            xpFullState.lastFlingAt = -math.huge
+        end
+        if now - xpFullState.lastFlingAt >= 4 then
+            xpFullState.lastFlingAt = now
+            pcall(function() flingTarget(murderer, true) end)
+        end
+        return true
+    end
+    if not humanoidRootPart then
+        return true
+    end
+
     if playerHasGun(LocalPlayer) then
         xpFullState.stage = "kill_murderer"
-        equipGun()
-        if now - xpFullState.lastAction >= 0.12 then
+        if equipGun() and now - xpFullState.lastAction >= 0.12 then
             xpFullState.lastAction = now
             pcall(function() ShootMurderer(true) end)
-        end
-        if now - xpFullState.startedAt > 12 then
-            xpFullState.completed = true
-            xpFullState.active = false
-            resetCharacter()
         end
         return true
     end
@@ -1769,22 +1890,12 @@ local function handleXpBagFull(character, humanoid, humanoidRootPart)
         if now - xpFullState.lastFlingAt >= 1.5 then
             xpFullState.lastFlingAt = now
             xpFullState.flingAttempts += 1
-            pcall(function() flingTarget(sheriff, false) end)
-        end
-        if xpFullState.flingAttempts >= 4 and now - xpFullState.startedAt > 8 then
-            xpFullState.completed = true
-            xpFullState.active = false
-            resetCharacter()
+            pcall(function() flingTarget(sheriff, false, xpFullState.startedAt + 60) end)
         end
         return true
     end
 
     xpFullState.stage = "wait_gun"
-    if now - xpFullState.startedAt > 4 then
-        xpFullState.completed = true
-        xpFullState.active = false
-        resetCharacter()
-    end
     return true
 end
 
@@ -1906,7 +2017,7 @@ local function findCoin(humanoidRootPart, mode)
     local minimum_distance = math.huge
     local validCoins = {}
     local farCoins = {}
-    local safeMode = Options.SafeFarm ~= nil and Options.SafeFarm:GetValue()
+    local safeMode = isSafeFarmMode()
     local myPosition = humanoidRootPart.Position
     local murdererPosition = getSafeMurdererPosition()
     local now = os.clock()
@@ -2007,13 +2118,16 @@ local function markFarmMove(now)
     farmMoveState.nextPause = FARM_STEP_PAUSE + math.random() * FARM_STEP_PAUSE_JITTER
 end
 
-local function waitForFarmTween(move, character, timeout)
+local function waitForFarmTween(move, character, timeout, generation, safeOrientation, targetCoin)
     local started = os.clock()
     while move and currentTween == move do
         if os.clock() - started > (timeout or 25) then
             return false
         end
         task.wait()
+        if generation ~= farmMoveState.generation or flingBusy then
+            return false
+        end
         if LocalPlayer.Character ~= character then
             return false
         end
@@ -2027,8 +2141,20 @@ local function waitForFarmTween(move, character, timeout)
         if TrackCoinBag() then
             return false
         end
+        if safeOrientation then
+            if not isSafeFarmMode() or not targetCoin or not targetCoin.Parent
+                or targetCoin:GetAttribute("Collected") == true then
+                return false
+            end
+            local root = character:FindFirstChild("HumanoidRootPart")
+            local coinPosition = getCoinPosition(targetCoin)
+            if not root or not coinPosition
+                or not safeCoinPosition(coinPosition, root.Position, getSafeMurdererPosition()) then
+                return false
+            end
+        end
     end
-    return true
+    return move ~= nil and move.PlaybackState == Enum.PlaybackState.Completed
 end
 
 local function cancelFarmTween(move)
@@ -2040,6 +2166,7 @@ end
 
 local function safeFarmTravel(destination, humanoidRootPart, moveSpeed, safeOrientation, targetCoin)
     local character = LocalPlayer.Character
+    local generation = farmMoveState.generation
     if not character or not humanoidRootPart or not humanoidRootPart.Parent then
         return false
     end
@@ -2050,7 +2177,9 @@ local function safeFarmTravel(destination, humanoidRootPart, moveSpeed, safeOrie
     local totalDistance = (destination - startPosition).Magnitude
     local hops = math.max(1, math.ceil(totalDistance / FARM_HOP_DISTANCE))
     for hop = 1, hops do
-        character = LocalPlayer.Character
+        if LocalPlayer.Character ~= character or generation ~= farmMoveState.generation or flingBusy then
+            return false
+        end
         humanoidRootPart = character and character:FindFirstChild("HumanoidRootPart")
         if not humanoidRootPart or not humanoidRootPart.Parent then
             return false
@@ -2062,7 +2191,7 @@ local function safeFarmTravel(destination, humanoidRootPart, moveSpeed, safeOrie
         if Options.AutoFarm ~= nil and not Options.AutoFarm:GetValue() then
             return false
         end
-        if Options.SafeFarm ~= nil and safeOrientation and not Options.SafeFarm:GetValue() then
+        if safeOrientation and not isSafeFarmMode() then
             return false
         end
         if TrackCoinBag() then
@@ -2090,7 +2219,7 @@ local function safeFarmTravel(destination, humanoidRootPart, moveSpeed, safeOrie
         if not move then
             return false
         end
-        local finished = waitForFarmTween(move, character, 25)
+        local finished = waitForFarmTween(move, character, 25, generation, safeOrientation, targetCoin)
         if not finished then
             cancelFarmTween(move)
             return false
@@ -2108,7 +2237,7 @@ end
 
 local function teleportToCoin(targetCoin, humanoidRootPart)
     if not targetCoin or not targetCoin.Parent then
-        return
+        return false
     end
     local targetPosition = getCoinPosition(targetCoin)
     if not targetPosition then
@@ -2116,12 +2245,12 @@ local function teleportToCoin(targetCoin, humanoidRootPart)
         targetPosition = visual and visual.Position
     end
     if not targetPosition then
-        return
+        return false
     end
 
     speed = FARM_MOVE_SPEED
 
-    if Options.SafeFarm ~= nil and Options.SafeFarm:GetValue() then
+    if isSafeFarmMode() then
         if not TrackCoinBag() and CoinAttribute(targetCoin, true) then
             local coinPosition = getCoinPosition(targetCoin) or targetPosition
             resetSafeTouchState()
@@ -2130,9 +2259,9 @@ local function teleportToCoin(targetCoin, humanoidRootPart)
                 coinPosition.Y - SAFE_FARM_UNDER_OFFSET,
                 coinPosition.Z
             )
-            safeFarmTravel(destination, humanoidRootPart, SAFE_FARM_MOVE_SPEED, true, targetCoin)
+            return safeFarmTravel(destination, humanoidRootPart, SAFE_FARM_MOVE_SPEED, true, targetCoin)
         end
-        return
+        return false
     end
 
     if not TrackCoinBag() and CoinAttribute(targetCoin, true) then
@@ -2141,12 +2270,16 @@ local function teleportToCoin(targetCoin, humanoidRootPart)
             targetPosition.Y + 1.5,
             targetPosition.Z
         )
-        safeFarmTravel(destination, humanoidRootPart, FARM_MOVE_SPEED, false, targetCoin)
+        return safeFarmTravel(destination, humanoidRootPart, FARM_MOVE_SPEED, false, targetCoin)
     end
+    return false
 end
 
 local function AutoFarm()
     pcall(function()
+        if flingBusy then
+            return
+        end
         local character = LocalPlayer.Character
         if not character then
             return
@@ -2156,7 +2289,7 @@ local function AutoFarm()
         if not humanoidRootPart then
             return
         end
-        local safeMode = Options.SafeFarm ~= nil and Options.SafeFarm:GetValue()
+        local safeMode = isSafeFarmMode()
         if xpFullState.character ~= character then
             clearXpFullState(character)
         end
@@ -2168,18 +2301,31 @@ local function AutoFarm()
             restoreSafeFarm()
         end
 
-        if not Murderer and not findMurdererPlayer() then
+        if not humanoid or humanoid.Health <= 0 then
             if safeFarmState.active then
                 restoreSafeFarm()
             end
             DestroyBody()
-            if #getCoinParts() == 0 then
-                return
-            end
+            return
         end
 
-        if safeMode and humanoid and humanoid.Health > 0 and IsAlive(LocalPlayer, roles) then
-            applySafeFarm(character, humanoid, humanoidRootPart)
+        if not IsAlive(LocalPlayer, roles)
+            or (not Murderer and not findMurdererPlayer() and #getCoinParts() == 0) then
+            if safeMode then
+                applySafeFarm(character, humanoid, humanoidRootPart)
+            else
+                if safeFarmState.active then
+                    restoreSafeFarm()
+                end
+                DestroyBody()
+            end
+            return
+        end
+
+        if TrackCoinBag() and Options.AutoEndRound and Options.AutoEndRound:GetValue()
+            and findMurdererPlayer() then
+            -- The round-end worker owns the XP sequence in every farm mode.
+            return
         end
 
         if TrackCoinBag() and humanoid and humanoid.Health > 0 and IsAlive(LocalPlayer, roles) and ((not Options.KillAll:GetValue() and not Options.KillM:GetValue() and not Options.AutoShoot:GetValue()) or (Murderer ~= LocalPlayer.Name and Sheriff ~= LocalPlayer.Name)) then
@@ -2194,6 +2340,10 @@ local function AutoFarm()
             resetCharacter()
             return 
         end 
+
+        if safeMode then
+            applySafeFarm(character, humanoid, humanoidRootPart)
+        end
 
         if Options.AutoFarm:GetValue() and IsAlive(LocalPlayer, roles) and humanoidRootPart then 
             if safeMode then
@@ -2232,7 +2382,9 @@ local function AutoFarm()
             end
 
             local targetCoin
-            if safeMode or Options.Mode:GetValue() == "Nearest" or Options.Mode:GetValue() == "Nearest + XP Farm" then 
+            if safeMode and lastTeleportedCoin then
+                targetCoin = lastTeleportedCoin
+            elseif safeMode or Options.Mode:GetValue() == "Nearest" or Options.Mode:GetValue() == "Nearest + XP Farm" then
                 targetCoin = findCoin(humanoidRootPart, "closest")
             else
                 targetCoin = findCoin(humanoidRootPart, "random")
@@ -2248,8 +2400,11 @@ local function AutoFarm()
                     end
                     BodyVelocity()
                     markFarmMove(now)
-                    teleportToCoin(targetCoin, humanoidRootPart)
-                    lastTeleportedCoin = targetCoin  
+                    local generation = farmMoveState.generation
+                    local arrived = teleportToCoin(targetCoin, humanoidRootPart)
+                    if generation == farmMoveState.generation and LocalPlayer.Character == character then
+                        lastTeleportedCoin = arrived and targetCoin or nil
+                    end
                 end
             end
         end
@@ -2353,12 +2508,16 @@ local function DestroyHighlights()
 end
 
 local function NoclipLoop()
-    if LocalPlayer.Character ~= nil then
-        for _, child in pairs(LocalPlayer.Character:GetDescendants()) do
-            if child:IsA("BasePart") and child.CanCollide == true and IsAlive(LocalPlayer, roles) then
-                child.CanCollide = false
-            end
-        end
+    local character = LocalPlayer.Character
+    if flingBusy or not character or not Options.AutoFarm:GetValue() then
+        return
+    end
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    local root = character:FindFirstChild("HumanoidRootPart")
+    if isSafeFarmMode() and not xpFullState.active and humanoid and humanoid.Health > 0 and root then
+        applySafeFarm(character, humanoid, root)
+    elseif IsAlive(LocalPlayer, roles) then
+        applyFarmNoclip(character)
     end
 end
 
@@ -2369,20 +2528,32 @@ local AutoFarmModule = Tabs.Main:Module({
     Flag = "AutoFarm",
     Default = false,
     Callback = function(enabled)
+        farmMoveState.generation += 1
+        if currentTween then
+            currentTween:Cancel()
+            currentTween = nil
+        end
+        if Noclipping then
+            Noclipping:Disconnect()
+            Noclipping = nil
+        end
+        restoreSafeFarm()
+        DestroyBody()
+        restoreFarmCollisions()
+        lastTeleportedCoin = nil
+        clearXpFullState(LocalPlayer.Character)
+        farmMoveState.character = nil
         if not enabled then return end
+        local connection = RunService.Stepped:Connect(NoclipLoop)
+        Noclipping = connection
         task.spawn(function()
-            Noclipping = RunService.Stepped:Connect(NoclipLoop)
-            repeat task.wait()
+            while Noclipping == connection and Options.AutoFarm:GetValue() do
+                task.wait()
+                if Noclipping ~= connection or not Options.AutoFarm:GetValue() then
+                    break
+                end
                 AutoFarm()
-            until not Options.AutoFarm:GetValue()
-            if Noclipping then
-                Noclipping:Disconnect()
-                Noclipping = nil
             end
-            if safeFarmState.active then
-                restoreSafeFarm()
-            end
-            DestroyBody()
         end)
     end,
 })
@@ -2390,23 +2561,28 @@ local AutoFarmModule = Tabs.Main:Module({
 AutoFarmModule:Dropdown({
     Title = "Farm Mode",
     Flag = "Mode",
-    Values = { "Nearest + XP Farm", "Nearest", "Randomize" },
+    Values = { "Nearest + XP Farm", "Nearest", "Randomize", "Safe Mode" },
     Multi = false,
     Default = "Nearest",
     Callback = function(Value)
+        farmMoveState.generation += 1
+        if currentTween then
+            currentTween:Cancel()
+            currentTween = nil
+        end
+        restoreSafeFarm()
+        lastTeleportedCoin = nil
+        clearXpFullState(LocalPlayer.Character)
+        resetSafeTouchState()
+        table.clear(safeCoinCooldowns)
         DestroyBody()
-    end,
-})
-
-AutoFarmModule:Toggle({
-    Title = "Safe Mode",
-    Description = "Farms lying under the map and only takes coins away from the murderer and his path.",
-    Icon = "shield",
-    Flag = "SafeFarm",
-    Default = false,
-    Callback = function(enabled)
-        if not enabled and safeFarmState.active then
-            restoreSafeFarm()
+        if Value == "Safe Mode" and typeof(firetouchinterest) ~= "function" then
+            OasisUI:Notify({
+                Title = "Safe Mode",
+                Content = "Collecting coins from below requires firetouchinterest.",
+                Type = "Warning",
+                Duration = 6,
+            })
         end
     end,
 })
@@ -2463,11 +2639,8 @@ local Target = TargetSection:Dropdown({
 local FLING_COOLDOWN = 4
 local FLING_POWER = 4.5e8
 local FLING_MAX_DY = 140
-local FLING_MAX_RISE = 320
 local SHERIFF_ROLES = { Sheriff = true, Hero = true }
 local MURDERER_ROLES = { Murderer = true }
-local flingBusy = false
-local flingHome, flingCharacter, flingClaimedPart = nil, nil, nil
 local flingLastAt = setmetatable({}, { __mode = "k" })
 
 local function badVector(v)
@@ -2480,6 +2653,10 @@ local function bindPhysicsRoot(part, target)
         return false
     end
     local ok = pcall(sethiddenproperty, part, "PhysicsRepRootPart", target)
+    if target == nil then
+        pcall(sethiddenproperty, part, "PhysicsRepRootRef", nil)
+        return ok
+    end
     local handleCtor = InstanceHandle
     if handleCtor == nil and type(getgenv) == "function" then
         local okGen, env = pcall(getgenv)
@@ -2537,370 +2714,250 @@ local function canFling(player, allowDead)
     return true
 end
 
-local function runRepFling(player, allowDead)
+local function captureFlingState(player)
     local character = LocalPlayer.Character
-    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
     local root = character and character:FindFirstChild("HumanoidRootPart")
-    if not (root and root.Parent) or (not allowDead and not (humanoid and humanoid.Health > 0)) then
-        return false
-    end
-
-    flingCharacter = character
-    flingHome = root.CFrame
-    if humanoid and humanoid.Health > 0 then
-        pcall(function() humanoid.PlatformStand = true end)
-    end
-    local canClaim = typeof(sethiddenproperty) == "function"
-    local moved = false
-    local flip = 1
-    local spin = 9e8
-    local started = os.clock()
-    local targetStartPos = nil
-    local bindFrame = 0
-    local flungAt = nil
-
-    local camera = workspace and workspace.CurrentCamera
-    local look = (camera and camera.CFrame and camera.CFrame.LookVector) or Vector3.new(0, 0, -1)
-    local flat = Vector3.new(look.X, 0, look.Z)
-    if flat.Magnitude < 0.05 then
-        flat = Vector3.new(0, 0, -1)
-    end
-    flat = flat.Unit
-    local thrust = (flat * 0.45 + Vector3.new(0, 1, 0) * 0.55).Unit * FLING_POWER
-
-    while os.clock() - started < 4 do
-        RunService.Heartbeat:Wait()
-        character = LocalPlayer.Character
-        humanoid = character and character:FindFirstChildOfClass("Humanoid")
-        root = character and character:FindFirstChild("HumanoidRootPart")
-        local targetCharacter = player.Character
-        local targetHumanoid = targetCharacter and targetCharacter:FindFirstChildOfClass("Humanoid")
-        local targetPart = targetCharacter and targetCharacter:FindFirstChild("HumanoidRootPart")
-        if not (root and root.Parent
-            and (allowDead or (humanoid and humanoid.Health > 0))
-            and targetPart and targetPart.Parent and targetHumanoid and targetHumanoid.Health > 0) then
-            break
-        end
-
-        local targetY = targetPart.Position.Y
-        if not allowDead and not moved and targetStartPos and (targetY < VOID_Y + 400
-            or targetY > flingHome.Position.Y + FLING_MAX_RISE
-            or targetY < flingHome.Position.Y - FLING_MAX_DY
-            or targetPart.AssemblyLinearVelocity.Magnitude > 340) then
-            break
-        end
-
-        if not targetStartPos then
-            targetStartPos = targetPart.Position
-        end
-
-        bindFrame += 1
-        if canClaim then
-            local needBind = (bindFrame % 30) == 1
-            if not needBind and typeof(gethiddenproperty) == "function" then
-                local okRead, bound = pcall(gethiddenproperty, root, "PhysicsRepRootPart")
-                needBind = (not okRead) or bound ~= targetPart
-            end
-            if needBind then
-                bindPhysicsRoot(root, targetPart)
-            end
-            flingClaimedPart = root
-        end
-
-        root.CFrame = CFrame.new(targetPart.Position) * CFrame.Angles(-math.pi / 2, 0, 0)
-        root.AssemblyLinearVelocity = thrust
-        root.AssemblyAngularVelocity = Vector3.new(spin * flip, spin * flip, spin * flip)
-        flip = -flip
-        moved = true
-        flingLastAt[player] = os.clock()
-
-        if targetPart.AssemblyLinearVelocity.Magnitude > 250
-            or (targetPart.Position - targetStartPos).Magnitude > 25 then
-            if not flungAt then
-                flungAt = os.clock()
-            elseif os.clock() - flungAt > 1.0 then
-                break
-            end
-        end
-    end
-
-    local currentRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-    releaseFlingPart(flingClaimedPart)
-    if currentRoot and currentRoot ~= flingClaimedPart then
-        releaseFlingPart(currentRoot)
-    end
-    flingClaimedPart = nil
-
-    if not moved then
-        flingHome, flingCharacter = nil, nil
-        return false
-    end
-
-    local home = flingHome + Vector3.new(0, 4, 0)
-    character = LocalPlayer.Character
-    if character == flingCharacter and character.Parent then
-        for _ = 1, 6 do
-            character = LocalPlayer.Character
-            if character ~= flingCharacter then break end
-            for _, part in ipairs(character:GetDescendants()) do
-                if part:IsA("BasePart") then
-                    part.AssemblyLinearVelocity = Vector3.zero
-                    part.AssemblyAngularVelocity = Vector3.zero
-                end
-            end
-            local resetRoot = character:FindFirstChild("HumanoidRootPart")
-            if resetRoot then
-                resetRoot.CFrame = home
-            end
-            RunService.Heartbeat:Wait()
-        end
-        character = LocalPlayer.Character
-        if character == flingCharacter and character.Parent then
-            root = character:FindFirstChild("HumanoidRootPart")
-            humanoid = character:FindFirstChildOfClass("Humanoid")
-            if root then
-                root.CFrame = home
-                root.AssemblyLinearVelocity = Vector3.zero
-                root.AssemblyAngularVelocity = Vector3.zero
-            end
-            if humanoid then
-                pcall(function() humanoid.PlatformStand = false end)
-                if humanoid.Health > 0 then
-                    pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end)
-                end
-            end
-        end
-    end
-
-    local watchStarted = os.clock()
-    while os.clock() - watchStarted < 1.5 do
-        RunService.Heartbeat:Wait()
-        local watchCharacter = LocalPlayer.Character
-        local watchRoot = watchCharacter and watchCharacter:FindFirstChild("HumanoidRootPart")
-        if not watchRoot then break end
-        local linear = watchRoot.AssemblyLinearVelocity
-        local angular = watchRoot.AssemblyAngularVelocity
-        if badVector(linear) or badVector(angular) or linear.Magnitude > 200 or angular.Magnitude > 25 then
-            watchRoot.AssemblyLinearVelocity = Vector3.zero
-            watchRoot.AssemblyAngularVelocity = Vector3.zero
-            if watchCharacter == flingCharacter then
-                watchRoot.CFrame = home
-            end
-        end
-    end
-
-    flingHome, flingCharacter = nil, nil
-    return true
-end
-
-local function runModuleFling(player, allowDead)
-    if type(module) ~= "table" or type(module.fling) ~= "function" then
-        return false
-    end
-    local character = LocalPlayer.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-    local root = character and character:FindFirstChild("HumanoidRootPart")
-    if not (character and root and root.Parent) then
-        return false
-    end
-    if not allowDead and not (humanoid and humanoid.Health > 0) then
-        return false
-    end
     local targetCharacter = player.Character
     local targetRoot = targetCharacter and targetCharacter:FindFirstChild("HumanoidRootPart")
     local targetHumanoid = targetCharacter and targetCharacter:FindFirstChildOfClass("Humanoid")
-    if not (targetRoot and targetRoot.Parent and targetHumanoid and targetHumanoid.Health > 0) then
-        return false
+    if not (root and root.Parent and targetRoot and targetRoot.Parent and targetHumanoid) then
+        return nil
     end
-
-    local home = root.CFrame + Vector3.new(0, 4, 0)
-    flingCharacter = character
-    flingHome = root.CFrame
-    flingClaimedPart = nil
-
-    local camera = workspace and workspace.CurrentCamera
-    local oldCameraSubject = camera and camera.CameraSubject
-    local oldGravity = workspace and workspace.Gravity
-    local oldFallenParts = workspace and workspace.FallenPartsDestroyHeight
-    local oldPlatformStand = humanoid and humanoid.PlatformStand
-    local oldAutoRotate = humanoid and humanoid.AutoRotate
-    local oldWalkSpeed = humanoid and humanoid.WalkSpeed
-    local oldJumpPower = humanoid and humanoid.JumpPower
-    local oldJumpHeight = humanoid and humanoid.JumpHeight
-    local oldMovers = {}
-    for _, object in ipairs(character:GetDescendants()) do
-        if object:IsA("BodyMover") then
-            oldMovers[object] = true
-        end
-    end
-    local targetStartPos = targetRoot.Position
-
-    local ok = pcall(function()
-        module:fling(player)
-    end)
-
-    local function targetHasReacted()
-        local nowRoot = targetCharacter and targetCharacter:FindFirstChild("HumanoidRootPart")
-        local nowHum = targetCharacter and targetCharacter:FindFirstChildOfClass("Humanoid")
-        if not (nowRoot and nowRoot.Parent) or not nowHum or nowHum.Health <= 0 then
-            return true
-        end
-        return nowRoot.AssemblyLinearVelocity.Magnitude > 300
-            or (nowRoot.Position - targetStartPos).Magnitude > 120
-    end
-
-    local waitStarted = os.clock()
-    while not targetHasReacted() and os.clock() - waitStarted < 2.5 do
-        local currentCharacter = LocalPlayer.Character
-        if currentCharacter ~= character then
-            break
-        end
-        RunService.Heartbeat:Wait()
-    end
-
-    releaseFlingPart(root)
-    local currentRootBeforeCleanup = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-    if currentRootBeforeCleanup and currentRootBeforeCleanup ~= root then
-        releaseFlingPart(currentRootBeforeCleanup)
-    end
-
-    for _ = 1, 6 do
-        local currentCharacter = LocalPlayer.Character
-        if currentCharacter ~= character then break end
-        for _, object in ipairs(currentCharacter:GetDescendants()) do
-            if object:IsA("BasePart") then
-                object.AssemblyLinearVelocity = Vector3.zero
-                object.AssemblyAngularVelocity = Vector3.zero
-            end
-        end
-        local currentRoot = currentCharacter:FindFirstChild("HumanoidRootPart")
-        if currentRoot then
-            currentRoot.CFrame = home
-            currentRoot.AssemblyLinearVelocity = Vector3.zero
-            currentRoot.AssemblyAngularVelocity = Vector3.zero
-        end
-        RunService.Heartbeat:Wait()
-    end
-
-    character = LocalPlayer.Character
-    if character == flingCharacter and character.Parent then
-        for _, object in ipairs(character:GetDescendants()) do
-            if object:IsA("BodyMover") and not oldMovers[object] then
-                pcall(function() object:Destroy() end)
-            end
-        end
-        humanoid = character:FindFirstChildOfClass("Humanoid")
-        root = character:FindFirstChild("HumanoidRootPart")
-        if root then
-            root.CFrame = home
-            root.AssemblyLinearVelocity = Vector3.zero
-            root.AssemblyAngularVelocity = Vector3.zero
-        end
-        if humanoid then
-            pcall(function() humanoid.PlatformStand = false end)
-            pcall(function() humanoid.Sit = false end)
-            if oldAutoRotate ~= nil then pcall(function() humanoid.AutoRotate = oldAutoRotate end) end
-            if oldWalkSpeed ~= nil then pcall(function() humanoid.WalkSpeed = oldWalkSpeed end) end
-            if oldJumpPower ~= nil then pcall(function() humanoid.JumpPower = oldJumpPower end) end
-            if oldJumpHeight ~= nil then pcall(function() humanoid.JumpHeight = oldJumpHeight end) end
-            if humanoid.Health > 0 then
-                pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end)
-            end
-        end
-    end
-    if camera and oldCameraSubject then
-        pcall(function() camera.CameraSubject = oldCameraSubject end)
-    end
-    if workspace and oldGravity ~= nil then
-        pcall(function() workspace.Gravity = oldGravity end)
-    end
-    if workspace and oldFallenParts ~= nil then
-        pcall(function() workspace.FallenPartsDestroyHeight = oldFallenParts end)
-    end
-
-    local watchStarted = os.clock()
-    while os.clock() - watchStarted < 1.5 do
-        RunService.Heartbeat:Wait()
-        local watchCharacter = LocalPlayer.Character
-        if watchCharacter ~= character then break end
-        local watchRoot = watchCharacter:FindFirstChild("HumanoidRootPart")
-        local watchHumanoid = watchCharacter:FindFirstChildOfClass("Humanoid")
-        if not watchRoot then break end
-        local linear = watchRoot.AssemblyLinearVelocity
-        local angular = watchRoot.AssemblyAngularVelocity
-        if badVector(linear) or badVector(angular) or linear.Magnitude > 200 or angular.Magnitude > 25
-            or (watchRoot.Position - home.Position).Magnitude > 50 then
-            watchRoot.AssemblyLinearVelocity = Vector3.zero
-            watchRoot.AssemblyAngularVelocity = Vector3.zero
-            watchRoot.CFrame = home
-            if watchHumanoid then
-                pcall(function() watchHumanoid.PlatformStand = false end)
-                if watchHumanoid.Health > 0 then
-                    pcall(function() watchHumanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+    local state = {
+        character = character,
+        root = root,
+        home = root.CFrame,
+        humanoid = humanoid,
+        platformStand = humanoid and humanoid.PlatformStand,
+        autoRotate = humanoid and humanoid.AutoRotate,
+        sit = humanoid and humanoid.Sit,
+        targetCharacter = targetCharacter,
+        targetRoot = targetRoot,
+        targetHumanoid = targetHumanoid,
+        targetPosition = nil,
+        targetVelocity = nil,
+        sampledAt = nil,
+        parts = {},
+        collisions = {},
+        contacted = false,
+    }
+    local contactParts = {
+        HumanoidRootPart = true, Torso = true, UpperTorso = true, LowerTorso = true, Head = true,
+    }
+    for _, owner in ipairs({ character, targetCharacter }) do
+        for _, part in ipairs(owner:GetDescendants()) do
+            if part:IsA("BasePart") then
+                if owner == character then
+                    table.insert(state.parts, part)
+                end
+                if contactParts[part.Name] then
+                    state.collisions[part] = { canCollide = part.CanCollide, group = part.CollisionGroup }
                 end
             end
         end
     end
+    return state
+end
 
-    local finalRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-    if finalRoot then
-        releaseFlingPart(finalRoot)
-    end
-    flingHome, flingCharacter = nil, nil
-
-    if not ok then
+local function settleFlingState(state)
+    -- Keep this snapshot tied to the original root across death and respawn.
+    if LocalPlayer.Character ~= state.character or not state.character.Parent
+        or state.character:FindFirstChild("HumanoidRootPart") ~= state.root or not state.root.Parent then
         return false
     end
-    local targetNow = targetCharacter and targetCharacter:FindFirstChild("HumanoidRootPart")
-    local targetHumNow = targetCharacter and targetCharacter:FindFirstChildOfClass("Humanoid")
-    local targetReacted = false
-    if not (targetNow and targetNow.Parent) or not targetHumNow or targetHumNow.Health <= 0 then
-        targetReacted = true
-    elseif (targetNow.Position - targetStartPos).Magnitude > 120
-        or targetNow.AssemblyLinearVelocity.Magnitude > 300 then
-        targetReacted = true
+    for _, part in ipairs(state.parts) do
+        if part.Parent then
+            pcall(function() part.AssemblyLinearVelocity = Vector3.zero end)
+            pcall(function() part.AssemblyAngularVelocity = Vector3.zero end)
+        end
     end
-    if targetReacted then
-        flingLastAt[player] = os.clock()
-        return true
+    pcall(function() state.root.CFrame = state.home end)
+    return true
+end
+
+local function cleanupFlingState(state)
+    if not state then
+        return
+    end
+    -- Both hidden references must be released even when the driver threw.
+    releaseFlingPart(state.root)
+    for _ = 1, 6 do
+        if not settleFlingState(state) then break end
+        local waited = pcall(function() RunService.Heartbeat:Wait() end)
+        if not waited then break end
+    end
+    settleFlingState(state)
+    for part, saved in pairs(state.collisions) do
+        if part.Parent then
+            pcall(function() part.CanCollide = saved.canCollide end)
+            pcall(function() part.CollisionGroup = saved.group end)
+        end
+    end
+    local humanoid = state.humanoid
+    if humanoid then
+        pcall(function() humanoid.PlatformStand = state.platformStand end)
+        pcall(function() humanoid.AutoRotate = state.autoRotate end)
+        pcall(function() humanoid.Sit = state.sit end)
+        if humanoid.Health > 0 and not state.platformStand and not state.sit then
+            pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+        end
+    end
+    -- Late replicated impulses must settle before another attempt owns movement.
+    local watchStarted = os.clock()
+    while os.clock() - watchStarted < 1.5 do
+        if LocalPlayer.Character ~= state.character or not state.character.Parent
+            or state.character:FindFirstChild("HumanoidRootPart") ~= state.root or not state.root.Parent then
+            break
+        end
+        local waited = pcall(function() RunService.Heartbeat:Wait() end)
+        if not waited then break end
+        if LocalPlayer.Character ~= state.character
+            or state.character:FindFirstChild("HumanoidRootPart") ~= state.root or not state.root.Parent then
+            break
+        end
+        local linear, angular = state.root.AssemblyLinearVelocity, state.root.AssemblyAngularVelocity
+        if badVector(linear) or badVector(angular) or linear.Magnitude > 200 or angular.Magnitude > 25
+            or (state.root.Position - state.home.Position).Magnitude > 50 then
+            settleFlingState(state)
+        end
+    end
+    releaseFlingPart(state.root)
+end
+
+local function runRepFling(player, allowDead, state, deadline)
+    if not state then
+        return false
+    end
+    local root, humanoid = state.root, state.humanoid
+    local targetRoot, targetHumanoid = state.targetRoot, state.targetHumanoid
+    if root.Anchored or targetRoot.Anchored or badVector(root.Position) or badVector(targetRoot.Position) then
+        return false
+    end
+    releaseFlingPart(root)
+    if humanoid and humanoid.Health > 0 then
+        humanoid.PlatformStand = true
+        humanoid.AutoRotate = false
+        humanoid.Sit = false
+        pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.Physics) end)
+    end
+    local camera = workspace and workspace.CurrentCamera
+    local look = (camera and camera.CFrame and camera.CFrame.LookVector) or Vector3.new(0, 0, -1)
+    local flat = Vector3.new(look.X, 0, look.Z)
+    if badVector(flat) or flat.Magnitude < 0.05 then
+        flat = Vector3.new(0, 0, -1)
+    end
+    local thrust = (flat.Unit * 0.45 + Vector3.new(0, 0.55, 0)).Unit * FLING_POWER
+    local started = os.clock()
+    local flip, bindFrame = 1, 0
+    while os.clock() - started < 4 and (deadline == nil or os.clock() < deadline) do
+        RunService.Heartbeat:Wait()
+        if deadline and os.clock() >= deadline then
+            return false
+        end
+        if LocalPlayer.Character ~= state.character or not state.character.Parent or not root.Parent
+            or state.character:FindFirstChild("HumanoidRootPart") ~= root
+            or (not allowDead and not (humanoid and humanoid.Health > 0)) then
+            return false
+        end
+        if player.Character ~= state.targetCharacter then
+            return state.contacted and targetHumanoid.Health <= 0
+        end
+        if targetHumanoid.Health <= 0 then
+            return state.contacted
+        end
+        if not targetRoot.Parent or state.targetCharacter:FindFirstChild("HumanoidRootPart") ~= targetRoot
+            or badVector(targetRoot.Position) or badVector(targetRoot.AssemblyLinearVelocity) then
+            return false
+        end
+        local now = os.clock()
+        if state.contacted then
+            local velocity = targetRoot.AssemblyLinearVelocity
+            local displacement = targetRoot.Position - state.targetPosition
+            local elapsed = math.max(now - state.sampledAt, 1 / 240)
+            local unexpectedVelocity = displacement * (1 / elapsed) - state.targetVelocity
+            if (velocity.Magnitude > 250 and (velocity - state.targetVelocity).Magnitude > 25)
+                or (displacement.Magnitude > 25 and unexpectedVelocity.Magnitude > 250) then
+                return true
+            end
+        end
+        if not state.contacted and not allowDead and (targetRoot.Position.Y < VOID_Y + 150
+            or math.abs(targetRoot.Position.Y - state.home.Position.Y) > FLING_MAX_DY
+            or targetRoot.AssemblyLinearVelocity.Magnitude > 340) then
+            return false
+        end
+        for part in pairs(state.collisions) do
+            if part.Parent then
+                part.CanCollide = true
+                part.CollisionGroup = "Default"
+            end
+        end
+        bindFrame += 1
+        if typeof(sethiddenproperty) == "function" then
+            local needBind = bindFrame % 30 == 1
+            if not needBind and typeof(gethiddenproperty) == "function" then
+                local read, bound = pcall(gethiddenproperty, root, "PhysicsRepRootPart")
+                needBind = not read or bound ~= targetRoot
+            end
+            if needBind then
+                bindPhysicsRoot(root, targetRoot)
+            end
+        end
+        if not state.contacted then
+            state.targetVelocity = targetRoot.AssemblyLinearVelocity
+        end
+        state.targetPosition = targetRoot.Position
+        state.sampledAt = now
+        root.CFrame = CFrame.new(targetRoot.Position) * CFrame.Angles(-math.pi / 2, 0, 0)
+        root.AssemblyLinearVelocity = thrust
+        root.AssemblyAngularVelocity = Vector3.new(9e8 * flip, 9e8 * flip, 9e8 * flip)
+        flip = -flip
+        state.contacted = true
     end
     return false
 end
 
-local function runFling(player, allowDead)
-    if runModuleFling(player, allowDead) then
-        return true
-    end
-    return runRepFling(player, allowDead)
+local function runFling(player, allowDead, state, deadline)
+    return runRepFling(player, allowDead, state, deadline)
 end
 
-flingTarget = function(player, allowDead)
+flingTarget = function(player, allowDead, deadline)
     if flingBusy then
         return false
     end
     flingBusy = true
+    local state
     local ok, result = pcall(function()
+        if deadline ~= nil and (type(deadline) ~= "number" or deadline ~= deadline
+            or math.abs(deadline) == math.huge or os.clock() >= deadline) then
+            return false
+        end
         if not canFling(player, allowDead) then
             return false
         end
-        return runFling(player, allowDead)
-    end)
-    flingBusy = false
-    if not ok then
-        releaseFlingPart(flingClaimedPart)
-        local character = LocalPlayer.Character
-        local root = character and character:FindFirstChild("HumanoidRootPart")
-        if root then
-            root.AssemblyLinearVelocity = Vector3.zero
-            root.AssemblyAngularVelocity = Vector3.zero
-            if character == flingCharacter and flingHome then
-                root.CFrame = flingHome
-            end
+        farmMoveState.generation += 1
+        if currentTween then
+            currentTween:Cancel()
+            currentTween = nil
         end
-        flingClaimedPart, flingHome, flingCharacter = nil, nil, nil
-        return false
+        restoreSafeFarm()
+        restoreFarmCollisions()
+        lastTeleportedCoin = nil
+        DestroyBody()
+        state = captureFlingState(player)
+        if not state then return false end
+        return runFling(player, allowDead, state, deadline)
+    end)
+    local cleaned = pcall(cleanupFlingState, state)
+    if not cleaned and state then
+        releaseFlingPart(state.root)
+        pcall(settleFlingState, state)
     end
-    return result
+    if ok and result == true and cleaned then
+        flingLastAt[player] = os.clock()
+    end
+    flingBusy = false
+    return ok and result == true and cleaned
 end
 
 local function flingRole(roleNames, fallbackName, allowDead)
@@ -2989,6 +3046,7 @@ Tabs.Target:Module({
         task.spawn(function()
             repeat task.wait()
                 local success, err = pcall(function()
+                    if flingBusy then return end
                     local character = game.Players.LocalPlayer.Character
                     if not character or not character:FindFirstChild("HumanoidRootPart") then
                         return
@@ -3011,6 +3069,7 @@ TargetSection:Button({
     Icon = "navigation",
     Style = "Primary",
     Callback = function()
+        if flingBusy then return end
         local character = game.Players.LocalPlayer.Character
         if not character or not character:FindFirstChild("HumanoidRootPart") then
             return
@@ -3065,13 +3124,14 @@ local autoEndRoundRun = 0
 
 AutoFarmModule:Toggle({
     Title = "Auto End Round",
-    Description = "Flings the murderer automatically when your coin bag is full or you are dead.",
+    Description = "Full bag: fling sheriff, collect gun and shoot blatantly. Fling murderer on death or after 60 seconds.",
     Icon = "skull",
     Flag = "AutoEndRound",
     Default = false,
     Callback = function(enabled)
         autoEndRoundRun += 1
         local run = autoEndRoundRun
+        clearXpFullState(LocalPlayer.Character)
         if not enabled then return end
         task.spawn(function()
             while run == autoEndRoundRun and Options.AutoEndRound:GetValue() do
@@ -3080,29 +3140,40 @@ AutoFarmModule:Toggle({
                     break
                 end
                 pcall(function()
-                    if xpFullState.active then
+                    if flingBusy then
                         return
                     end
-                    if not TargetModel("Spawns") and not TargetModel("CoinContainer") then
+                    if not TargetModel("Spawns") and not getCoinContainer() then
+                        if xpFullState.active or xpFullState.completed then
+                            clearXpFullState(LocalPlayer.Character)
+                        end
                         return
                     end
                     local murderer = findMurdererPlayer()
                     if not murderer or murderer == LocalPlayer then
+                        xpFullState.active = false
                         return
                     end
                     local murdererHumanoid = murderer.Character and murderer.Character:FindFirstChildOfClass("Humanoid")
                     if not murdererHumanoid or murdererHumanoid.Health <= 0 then
+                        xpFullState.active = false
                         return
                     end
                     local role = roles and roles[LocalPlayer.Name]
-                    local dead = role and (role.Killed or role.Dead) or false
+                    local dead = roleDead(role) or LocalPlayer:GetAttribute("Alive") == false
+                    local character = LocalPlayer.Character
+                    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+                    local root = character and character:FindFirstChild("HumanoidRootPart")
                     if not dead then
-                        local character = LocalPlayer.Character
-                        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
                         dead = humanoid ~= nil and humanoid.Health <= 0
                     end
-                    if TrackCoinBag() or dead then
+                    if dead then
+                        clearXpFullState(character)
                         flingRole(MURDERER_ROLES, murderer.Name, true)
+                    elseif TrackCoinBag() or xpFullState.active then
+                        handleXpBagFull(character, humanoid, root)
+                    elseif xpFullState.completed then
+                        clearXpFullState(character)
                     end
                 end)
             end
@@ -3154,22 +3225,29 @@ Tabs.Main:Module({
         task.spawn(function()
             repeat task.wait()
                 pcall(function()
+                    if flingBusy then return end
                     for _, child in ipairs(workspace:GetChildren()) do
                         if child.Name == "ThrowingKnife" then
                             local bladePosition = child:FindFirstChild("BladePosition")
-                            local knifeVisual = child:FindFirstChild("KnifeVisual")
-
-                            if bladePosition then
-                                local distance = (bladePosition.Position - LocalPlayer.Character.HumanoidRootPart.Position).Magnitude
+                            local character = LocalPlayer.Character
+                            local root = character and character:FindFirstChild("HumanoidRootPart")
+                            if bladePosition and root then
+                                local distance = (bladePosition.Position - root.Position).Magnitude
 
                                 if distance <= 15 then                                
-                                    local originalPosition = LocalPlayer.Character.HumanoidRootPart.Position
-
-                                    LocalPlayer.Character.HumanoidRootPart.CFrame = CFrame.new(originalPosition.X, originalPosition.Y + 100, originalPosition.Z)
+                                    local originalPosition = root.Position
+                                    local generation = farmMoveState.generation
+                                    root.CFrame = CFrame.new(originalPosition.X, originalPosition.Y + 100, originalPosition.Z)
 
                                     wait(.2)
 
-                                    LocalPlayer.Character.HumanoidRootPart.CFrame = CFrame.new(originalPosition)
+                                    -- A completed fling or respawn invalidates the delayed return too.
+                                    if flingBusy or generation ~= farmMoveState.generation
+                                        or LocalPlayer.Character ~= character or not root.Parent
+                                        or character:FindFirstChild("HumanoidRootPart") ~= root then
+                                        return
+                                    end
+                                    root.CFrame = CFrame.new(originalPosition)
                                 end
                             end
                         end
@@ -3268,7 +3346,6 @@ local AUTO_RELOAD_URL = "https://raw.githubusercontent.com/zxypablo11/Dusk-MM2/m
 local AUTO_RELOAD_FLAGS = {
     "Mode",
     "AutoFarm",
-    "SafeFarm",
     "AutoGrab",
     "TargetFling",
     "AutoEndRound",
@@ -3281,7 +3358,6 @@ local AUTO_RELOAD_FLAGS = {
     "Chams",
     "GunDropCham",
     "CoinTracker",
-    "RemoteLiveLog",
     "SkinchangerEnabled",
     "SkinchangerPick",
     "AutoRejoin",
@@ -4089,6 +4165,7 @@ Tabs.Player:Module({
     Callback = function(enabled)
         if enabled then
             antifling = RunService.Stepped:Connect(function()
+                if flingBusy then return end
                 for _, player in pairs(Players:GetPlayers()) do
                     if player ~= LocalPlayer and player.Character then
                         for _, v in pairs(player.Character:GetDescendants()) do
@@ -6554,610 +6631,7 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
 end
 -- END SKINCHANGER
 
--- REMOTE SCANNER
-local remoteScanState = {
-    remotes = {},
-    byPath = {},
-    lastCallByPath = {},
-    log = {},
-    live = false,
-    search = "",
-    selectedPath = nil,
-    changed = true,
-}
 
-local REMOTE_SCORE_RULES = {
-    { tag = "battlepass/progress", score = 5, words = { "battlepass", "battle", "pass", "tier", "season", "xp", "level", "prestige" } },
-    { tag = "currency/reward", score = 5, words = { "coin", "cash", "money", "gem", "token", "currency", "reward", "claim", "collect", "bonus" } },
-    { tag = "shop/redeem", score = 4, words = { "buy", "purchase", "shop", "store", "spin", "crate", "case", "unbox", "roll", "gift", "redeem", "code", "promo", "coupon", "offer" } },
-    { tag = "inventory/trade", score = 4, words = { "trade", "inventory", "item", "skin", "weapon", "give", "grant", "admin", "command", "equip" } },
-    { tag = "tasks/events", score = 3, words = { "quest", "daily", "mission", "task", "event", "emote", "vote", "map", "wheel" } },
-    { tag = "gameplay", score = 2, words = { "kill", "shoot", "knife", "gun", "hit", "damage", "drop", "spawn", "role", "sheriff", "murderer", "round" } },
-}
-
-local function serializeRemoteValue(value, depth)
-    depth = depth or 0
-    local kind = typeof(value)
-    if kind == "string" then
-        local text = value
-        if #text > 90 then
-            text = string.sub(text, 1, 90) .. "..."
-        end
-        return string.format("%q", text)
-    elseif kind == "number" or kind == "boolean" then
-        return tostring(value)
-    elseif kind == "Instance" then
-        return "Instance(" .. value:GetFullName() .. ")"
-    elseif kind == "table" then
-        if depth >= 2 then
-            return "{...}"
-        end
-        local parts = {}
-        local count = 0
-        for key, item in pairs(value) do
-            count += 1
-            if count > 12 then
-                parts[#parts + 1] = "..."
-                break
-            end
-            local keyText
-            if type(key) == "number" then
-                keyText = tostring(key)
-            else
-                keyText = "[" .. serializeRemoteValue(key, depth + 1) .. "]"
-            end
-            parts[#parts + 1] = keyText .. "=" .. serializeRemoteValue(item, depth + 1)
-        end
-        return "{" .. table.concat(parts, ", ") .. "}"
-    elseif kind == "Vector3" or kind == "Vector2" or kind == "CFrame" or kind == "Color3" or kind == "EnumItem" then
-        return tostring(value)
-    end
-    return tostring(kind)
-end
-
-local function formatRemotePack(pack)
-    if not pack or pack.n == nil or pack.n == 0 then
-        return "(no args)"
-    end
-    local parts = {}
-    local shown = math.min(pack.n, 12)
-    for index = 1, shown do
-        parts[#parts + 1] = serializeRemoteValue(pack[index], 0)
-    end
-    if pack.n > shown then
-        parts[#parts + 1] = "...+" .. tostring(pack.n - shown)
-    end
-    return table.concat(parts, ", ")
-end
-
-local function scoreRemote(path, name)
-    local haystack = string.lower(tostring(path or "") .. " " .. tostring(name or ""))
-    local bestScore, bestTag = 0, ""
-    for _, rule in ipairs(REMOTE_SCORE_RULES) do
-        for _, word in ipairs(rule.words) do
-            if string.find(haystack, word, 1, true) then
-                if rule.score > bestScore then
-                    bestScore, bestTag = rule.score, rule.tag
-                end
-                break
-            end
-        end
-    end
-    return bestScore, bestTag
-end
-
-local function remotePriority(score)
-    if score >= 5 then
-        return "HIGH"
-    elseif score >= 3 then
-        return "MEDIUM"
-    elseif score >= 1 then
-        return "LOW"
-    end
-    return "INFO"
-end
-
-local function isRemoteInstance(instance)
-    return instance:IsA("RemoteEvent")
-        or instance:IsA("UnreliableRemoteEvent")
-        or instance:IsA("RemoteFunction")
-end
-
-local function addRemoteEntry(remote, path)
-    local state = remoteScanState
-    local existing = state.byPath[path]
-    if existing then
-        existing.instance = remote
-        return existing
-    end
-    local score, tag = scoreRemote(path, remote.Name)
-    local entry = {
-        instance = remote,
-        path = path,
-        name = remote.Name,
-        className = remote.ClassName,
-        score = score,
-        tag = tag,
-        priority = remotePriority(score),
-    }
-    state.byPath[path] = entry
-    state.remotes[#state.remotes + 1] = entry
-    return entry
-end
-
-local function sortRemoteEntries()
-    table.sort(remoteScanState.remotes, function(a, b)
-        if a.score ~= b.score then
-            return a.score > b.score
-        end
-        return string.lower(a.path) < string.lower(b.path)
-    end)
-end
-
-local function collectRemoteScanRoots()
-    local roots = {}
-    local seen = {}
-    local function add(instance)
-        if instance and not seen[instance] then
-            seen[instance] = true
-            roots[#roots + 1] = instance
-        end
-    end
-    pcall(function() add(game:GetService("ReplicatedStorage")) end)
-    pcall(function() add(game:GetService("ReplicatedFirst")) end)
-    pcall(function() add(workspace) end)
-    pcall(function()
-        local character = LocalPlayer.Character
-        if character then
-            add(character)
-        end
-        local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
-        if backpack then
-            add(backpack)
-        end
-    end)
-    return roots
-end
-
-local function scanRemotes()
-    local state = remoteScanState
-    state.remotes = {}
-    state.byPath = {}
-    local seen = {}
-    local counted = 0
-    for _, root in ipairs(collectRemoteScanRoots()) do
-        local ok, descendants = pcall(function()
-            return root:GetDescendants()
-        end)
-        if ok and descendants then
-            for _, descendant in ipairs(descendants) do
-                if not seen[descendant] and isRemoteInstance(descendant) then
-                    seen[descendant] = true
-                    local path = descendant:GetFullName()
-                    addRemoteEntry(descendant, path)
-                    counted += 1
-                end
-            end
-        end
-    end
-    sortRemoteEntries()
-    state.changed = true
-    return counted
-end
-
-local function matchesRemoteFilter(entry)
-    local query = string.lower(remoteScanState.search or "")
-    if query == "" then
-        return true
-    end
-    local last = remoteScanState.lastCallByPath[entry.path]
-    local haystack = string.lower(entry.path .. " " .. entry.className .. " " .. (entry.tag or ""))
-    if last then
-        haystack = haystack .. " " .. string.lower(last.method .. " " .. last.args .. " " .. last.result)
-    end
-    return string.find(haystack, query, 1, true) ~= nil
-end
-
-local refreshRemoteDisplay
-local scheduleRemoteRefresh
-
-local function recordRemoteCall(remote, method, argPack, resultPack)
-    if not remote or typeof(remote) ~= "Instance" or not remote.Parent then
-        return
-    end
-    local state = remoteScanState
-    if not state.live then
-        return
-    end
-    local path = remote:GetFullName()
-    addRemoteEntry(remote, path)
-    local argsText = formatRemotePack(argPack)
-    local resultText = ""
-    if resultPack and resultPack.n and resultPack.n > 0 then
-        resultText = formatRemotePack(resultPack)
-    end
-    local now = os.clock()
-    local previous = state.lastCallByPath[path]
-    if previous and previous.method == method and previous.args == argsText and previous.result == resultText then
-        previous.count += 1
-        previous.time = now
-    else
-        state.lastCallByPath[path] = {
-            path = path,
-            method = method,
-            args = argsText,
-            result = resultText,
-            time = now,
-            count = 1,
-        }
-    end
-    state.log[#state.log + 1] = {
-        path = path,
-        method = method,
-        args = argsText,
-        result = resultText,
-        time = now,
-    }
-    if #state.log > 200 then
-        table.remove(state.log, 1)
-    end
-    state.changed = true
-    if scheduleRemoteRefresh then
-        scheduleRemoteRefresh()
-    end
-end
-
-do
-    local RemoteSection = Tabs.Remotes:Section({
-        Title = "Remote Scanner",
-        Description = "Scans ReplicatedStorage, ReplicatedFirst, Workspace and your tools for RemoteEvents and RemoteFunctions, logs live traffic and lets you fire or invoke any found remote.",
-        Icon = "radio",
-    })
-
-    local remoteStatus = RemoteSection:Paragraph({
-        Title = "Status",
-        Content = "No scan yet.",
-    })
-
-    RemoteSection:Toggle({
-        Title = "Live Remote Logger",
-        Description = "Hooks FireServer/InvokeServer and records arguments and return values for every remote call.",
-        Icon = "activity",
-        Flag = "RemoteLiveLog",
-        Default = false,
-        Callback = function(enabled)
-            remoteScanState.live = enabled
-            if enabled then
-                remoteScanLogCall = recordRemoteCall
-                local hooked = false
-                pcall(function() hooked = installSilentAimHook() end)
-                if not hooked then
-                    remoteScanLogCall = nil
-                    remoteScanState.live = false
-                    remoteStatus:SetContent("Live logger needs hookmetamethod; static scan still works.")
-                else
-                    remoteStatus:SetContent("Live logger active. Scan and play to see remote calls.")
-                end
-            else
-                remoteScanLogCall = nil
-            end
-            if scheduleRemoteRefresh then
-                scheduleRemoteRefresh()
-            end
-        end,
-    })
-
-    RemoteSection:Input({
-        Title = "Filter",
-        Description = "Filter discovered remotes by path, class, tag, arguments or return values.",
-        Icon = "search",
-        Flag = "RemoteSearch",
-        Placeholder = "battlepass, coin, tier ...",
-        Default = "",
-        Finished = false,
-        Callback = function(value)
-            remoteScanState.search = tostring(value or "")
-            if scheduleRemoteRefresh then
-                scheduleRemoteRefresh()
-            end
-        end,
-    })
-
-    local remotePick
-    remotePick = RemoteSection:Dropdown({
-        Title = "Selected Remote",
-        Description = "Pick a discovered remote to send arguments to.",
-        Flag = "RemotePick",
-        Values = {},
-        Multi = false,
-        Search = true,
-        AllowNone = true,
-        Placeholder = "Select a remote",
-        Callback = function(value)
-            remoteScanState.selectedPath = value
-        end,
-    })
-
-    RemoteSection:Input({
-        Title = "Arguments",
-        Description = "Comma separated Luau values, e.g. \"Player\", 600, true, workspace.Part.",
-        Icon = "terminal",
-        Flag = "RemoteArgs",
-        Placeholder = "\"Name\", 600, true",
-        Default = "",
-        Finished = false,
-    })
-
-    RemoteSection:Button({
-        Title = "Scan Remotes",
-        Description = "Re-scans every root and groups remotes by usefulness.",
-        Icon = "refresh-cw",
-        Style = "Primary",
-        Callback = function()
-            local count = scanRemotes()
-            remoteStatus:SetContent("Found " .. tostring(count) .. " remotes.")
-            if scheduleRemoteRefresh then
-                scheduleRemoteRefresh()
-            end
-        end,
-    })
-
-    RemoteSection:Button({
-        Title = "Copy Remote List",
-        Description = "Copies the full remote list with last seen calls to your clipboard.",
-        Icon = "copy",
-        Style = "Default",
-        Callback = function()
-            local lines = {}
-            for _, entry in ipairs(remoteScanState.remotes) do
-                local last = remoteScanState.lastCallByPath[entry.path]
-                local line = string.format("[%s %d] %s %s <%s>", entry.priority, entry.score, entry.className, entry.path, entry.tag or "")
-                if last then
-                    line = line .. " | " .. last.method .. "(" .. last.args .. ")"
-                    if last.result ~= "" then
-                        line = line .. " -> " .. last.result
-                    end
-                    if last.count > 1 then
-                        line = line .. " x" .. tostring(last.count)
-                    end
-                end
-                lines[#lines + 1] = line
-            end
-            local text = table.concat(lines, "\n")
-            local ok = false
-            if type(setclipboard) == "function" then
-                ok = pcall(setclipboard, text)
-            end
-            if not ok then
-                local genv
-                local okEnv = pcall(function() genv = type(getgenv) == "function" and getgenv() or nil end)
-                if okEnv and type(genv) == "table" and type(rawget(genv, "setclipboard")) == "function" then
-                    ok = pcall(rawget(genv, "setclipboard"), text)
-                end
-            end
-            remoteStatus:SetContent(ok and ("Copied " .. tostring(#lines) .. " remotes to clipboard.") or "Clipboard is not available.")
-        end,
-    })
-
-    RemoteSection:Button({
-        Title = "Clear Live Log",
-        Icon = "trash-2",
-        Style = "Default",
-        Callback = function()
-            remoteScanState.log = {}
-            remoteScanState.lastCallByPath = {}
-            remoteScanState.changed = true
-            if scheduleRemoteRefresh then
-                scheduleRemoteRefresh()
-            end
-        end,
-    })
-
-    local function getSelectedRemote()
-        local path = remoteScanState.selectedPath
-        if not path or path == "" then
-            remoteStatus:SetContent("Select a remote first.")
-            return nil
-        end
-        local entry = remoteScanState.byPath[path]
-        local instance = entry and entry.instance
-        if not instance or not instance.Parent then
-            remoteStatus:SetContent("Remote no longer exists. Rescan remotes.")
-            return nil
-        end
-        return instance
-    end
-
-    local function readArguments()
-        local input = ""
-        pcall(function()
-            if Options.RemoteArgs ~= nil then
-                input = tostring(Options.RemoteArgs:GetValue() or "")
-            end
-        end)
-        input = string.match(input, "^%s*(.-)%s*$") or ""
-        if input == "" then
-            return table.pack()
-        end
-        local loader
-        if type(loadstring) == "function" then
-            loader = loadstring
-        else
-            local genv
-            local okEnv = pcall(function() genv = type(getgenv) == "function" and getgenv() or nil end)
-            if okEnv and type(genv) == "table" and type(rawget(genv, "loadstring")) == "function" then
-                loader = rawget(genv, "loadstring")
-            end
-        end
-        if not loader then
-            return nil, "loadstring is not available."
-        end
-        local chunk, compileError = loader("return table.pack(" .. input .. ")")
-        if not chunk then
-            return nil, tostring(compileError)
-        end
-        local ok, pack = pcall(chunk)
-        if not ok then
-            return nil, tostring(pack)
-        end
-        if type(pack) ~= "table" then
-            return nil, "Arguments did not evaluate to a list."
-        end
-        return pack
-    end
-
-    RemoteSection:Button({
-        Title = "Fire Selected (FireServer)",
-        Description = "Fires the selected remote with the arguments above.",
-        Icon = "zap",
-        Style = "Primary",
-        Callback = function()
-            local remote = getSelectedRemote()
-            if not remote then return end
-            if remote:IsA("RemoteFunction") then
-                remoteStatus:SetContent("This is a RemoteFunction; use Invoke instead.")
-                return
-            end
-            local pack, err = readArguments()
-            if not pack then
-                remoteStatus:SetContent("Argument error: " .. tostring(err))
-                return
-            end
-            local ok, fireError = pcall(function()
-                remote:FireServer(table.unpack(pack, 1, pack.n or 0))
-            end)
-            remoteStatus:SetContent(ok and ("Fired " .. remote:GetFullName() .. " with " .. tostring(pack.n or 0) .. " args.")
-                or ("Fire failed: " .. tostring(fireError)))
-        end,
-    })
-
-    RemoteSection:Button({
-        Title = "Invoke Selected (InvokeServer)",
-        Description = "Invokes the selected RemoteFunction with the arguments above and shows the result.",
-        Icon = "play",
-        Style = "Primary",
-        Callback = function()
-            local remote = getSelectedRemote()
-            if not remote then return end
-            if not remote:IsA("RemoteFunction") then
-                remoteStatus:SetContent("This is not a RemoteFunction; use Fire instead.")
-                return
-            end
-            local pack, err = readArguments()
-            if not pack then
-                remoteStatus:SetContent("Argument error: " .. tostring(err))
-                return
-            end
-            remoteStatus:SetContent("Invoking " .. remote:GetFullName() .. " ...")
-            task.spawn(function()
-                local results = table.pack(pcall(function()
-                    return remote:InvokeServer(table.unpack(pack, 1, pack.n or 0))
-                end))
-                if not results[1] then
-                    remoteStatus:SetContent("Invoke failed: " .. tostring(results[2]))
-                    return
-                end
-                local returnPack = table.pack(table.unpack(results, 2, results.n))
-                remoteStatus:SetContent("Invoke returned: " .. formatRemotePack(returnPack))
-            end)
-        end,
-    })
-
-    local remoteListLabel = RemoteSection:Paragraph({
-        Title = "Discovered Remotes",
-        Content = "Press Scan Remotes.",
-    })
-
-    local remoteLogLabel = RemoteSection:Paragraph({
-        Title = "Live Traffic",
-        Content = "Enable Live Remote Logger to capture calls.",
-    })
-
-    local remoteRefreshPending = false
-
-    refreshRemoteDisplay = function()
-        local state = remoteScanState
-        local values = {}
-        local available = {}
-        local lines = {}
-        local shown = 0
-        local matched = 0
-        for _, entry in ipairs(state.remotes) do
-            if matchesRemoteFilter(entry) then
-                matched += 1
-                available[entry.path] = true
-                values[#values + 1] = {
-                    Title = entry.priority .. " | " .. entry.className .. " | " .. entry.path,
-                    Value = entry.path,
-                }
-                if shown < 80 then
-                    shown += 1
-                    local line = string.format("[%s %d] %s  %s", entry.priority, entry.score, entry.className, entry.path)
-                    if entry.tag and entry.tag ~= "" then
-                        line = line .. "  <" .. entry.tag .. ">"
-                    end
-                    local last = state.lastCallByPath[entry.path]
-                    if last then
-                        line = line .. "\n    " .. last.method .. "(" .. last.args .. ")"
-                        if last.result ~= "" then
-                            line = line .. " -> " .. last.result
-                        end
-                        if last.count > 1 then
-                            line = line .. "  x" .. tostring(last.count)
-                        end
-                    end
-                    lines[#lines + 1] = line
-                end
-            end
-        end
-        if remotePick then
-            remotePick:Refresh(values, true)
-            if state.selectedPath and available[state.selectedPath] then
-                remotePick:Set(state.selectedPath, true)
-            end
-        end
-        if #lines == 0 then
-            remoteListLabel:SetContent("No remotes match the current filter.")
-        else
-            local header = string.format("%d matched / %d scanned", matched, #state.remotes)
-            if matched > shown then
-                header = header .. " (showing first " .. tostring(shown) .. ")"
-            end
-            remoteListLabel:SetContent(header .. "\n\n" .. table.concat(lines, "\n"))
-        end
-        local logLines = {}
-        local logStart = math.max(1, #state.log - 29)
-        for index = #state.log, logStart, -1 do
-            local item = state.log[index]
-            local line = string.format("%s(%s)  %s", item.method, item.args, item.path)
-            if item.result ~= "" then
-                line = line .. " -> " .. item.result
-            end
-            logLines[#logLines + 1] = line
-        end
-        if #logLines == 0 then
-            remoteLogLabel:SetContent("No live calls captured yet.")
-        else
-            remoteLogLabel:SetContent(table.concat(logLines, "\n"))
-        end
-        state.changed = false
-    end
-
-    scheduleRemoteRefresh = function()
-        if remoteRefreshPending then
-            return
-        end
-        remoteRefreshPending = true
-        task.delay(0.25, function()
-            remoteRefreshPending = false
-            pcall(refreshRemoteDisplay)
-        end)
-    end
-
-    scanRemotes()
-    scheduleRemoteRefresh()
-end
--- END REMOTE SCANNER
 
 Window:SelectTab(Tabs.Main)
 
@@ -7171,14 +6645,20 @@ do
         local restore = rawget(genv, "DuskMM2Restore")
         if type(restore) == "table" then
             rawset(genv, "DuskMM2Restore", nil)
+            local legacySafeFarm = false
             for _, entry in ipairs(restore) do
                 local flag = type(entry) == "table" and entry[1] or nil
                 local value = type(entry) == "table" and entry[2] or nil
-                if type(flag) == "string" and value ~= nil then
+                if flag == "SafeFarm" then
+                    legacySafeFarm = value == true
+                elseif type(flag) == "string" and value ~= nil then
                     pcall(function()
                         Options[flag]:SetValue(value)
                     end)
                 end
+            end
+            if legacySafeFarm then
+                Options.Mode:SetValue("Safe Mode")
             end
         end
     end
@@ -7217,7 +6697,9 @@ while task.wait(0.1) do
     local character = LocalPlayer.Character
     local root = character and character:FindFirstChild("HumanoidRootPart")
 
-    if root then
+    if flingBusy then
+        outOfBoundsStart = nil
+    elseif root then
         local y = root.Position.Y
 
         local inVoid = y < VOID_Y
@@ -7257,4 +6739,3 @@ while task.wait(0.1) do
         outOfBoundsStart = nil
     end
 end
-	
