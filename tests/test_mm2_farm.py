@@ -93,6 +93,7 @@ local SAFE_FARM_COIN_RADIUS = 35
 local SAFE_FARM_PATH_RADIUS = 28
 local SAFE_FARM_UNDER_OFFSET = 6
 local SAFE_FARM_MOVE_SPEED = 32
+local FARM_MOVE_SPEED = 34
 local FARM_HOP_DISTANCE = 90
 local FARM_HOP_PAUSE = 0.3
 local murdererPosition = nil
@@ -502,7 +503,8 @@ local xpFullState = {active=false}
 alive = false
 raycastFloor = 17
 NoclipLoop()
-near(root.Position.Y, 11)
+near(root.Position.Y, 20)
+assert(not safeFarmState.active)
 root.CFrame = CFrame.new(200,80,10)
 raycastFloor = 77
 alive = true
@@ -555,7 +557,7 @@ near(root.Position.Y, 20)
 
     def test_noclip_step_hovers_in_round_and_respects_motion_owners(self):
         setup = r'''
-alive = false
+alive = true
 local xpFullState = {active=false}
 '''
         self.run_luau(setup + extract_function(self.source, "NoclipLoop") + r'''

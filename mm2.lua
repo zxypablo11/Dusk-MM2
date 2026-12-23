@@ -648,7 +648,7 @@ local function roleDead(entry)
         return true
     end
     local killed = entry.Killed
-    return killed == true or killed == 1 or killed == "true"
+    return killed == true or killed == 1 or killed == "true" or entry.Alive == false
 end
 
 local function normalizeRoleEntry(entry)
@@ -827,7 +827,6 @@ local function IsAlive(Player, roleTable)
         return false
     end
     local humanoid = char:FindFirstChildOfClass("Humanoid")
-    local cloned = char:FindFirstChild("HumanoidCloned")
     local entry = nil
     if type(roleTable) == "table" then
         entry = roleTable[Player.Name]
@@ -835,38 +834,26 @@ local function IsAlive(Player, roleTable)
             entry = roleTable.PlayerData[Player.Name]
         end
     end
-    if type(entry) == "table" then
-        if roleDead(entry) then
-            return cloned ~= nil
-        end
-        local roleName = roleNameOf(entry)
-        if roleName ~= nil then
-            if Player:GetAttribute("Alive") == false and (not humanoid or humanoid.Health <= 0) then
-                return cloned ~= nil
-            end
-            if humanoid and humanoid.Health <= 0 and cloned == nil then
-                return false
-            end
-            return true
-        end
-    end
-    if cloned then
-        return true
-    end
-    if playerHasTool(Player, "Knife") or playerHasTool(Player, "Gun") then
-        if not humanoid or humanoid.Health > 0 then
-            return true
-        end
-    end
-    local alive = Player:GetAttribute("Alive")
-    if alive == false then
+    -- Death signals win over stale tools, cloned humanoids and cached roles.
+    if roleDead(entry) or Player:GetAttribute("Alive") == false then
         return false
     end
+    if humanoid then
+        if humanoid.Health <= 0 then return false end
+        local ok, state = pcall(function() return humanoid:GetState() end)
+        if ok and state == Enum.HumanoidStateType.Dead then return false end
+    end
+    local alive = Player:GetAttribute("Alive")
     if alive == true then
         return humanoid == nil or humanoid.Health > 0
     end
-    return humanoid ~= nil and humanoid.Health > 0
-        and (char:FindFirstChild("HumanoidRootPart") ~= nil or char.PrimaryPart ~= nil)
+    if humanoid and humanoid.Health > 0 and (char:FindFirstChild("HumanoidRootPart") ~= nil or char.PrimaryPart ~= nil) then
+        return true
+    end
+    if playerHasTool(Player, "Knife") or playerHasTool(Player, "Gun") then
+        return humanoid == nil or humanoid.Health > 0
+    end
+    return false
 end
 
 local function _Fetch(itemName)
@@ -1311,8 +1298,8 @@ local function BodyVelocity()
     end
 end 
 
-local function DestroyBody() 
-    local character = LocalPlayer.Character
+local function DestroyBody(character)
+    character = character or LocalPlayer.Character
     local root = character and character:FindFirstChild("HumanoidRootPart")
     if root then
         local bodyVelocity = root:FindFirstChild("BodyVelocity")
@@ -1588,19 +1575,27 @@ local function restoreSafeFarm(returnHome)
 end
 
 function farmRoundState.stop()
-    if safeFarmState.active or currentTween or next(farmMoveState.collisions) ~= nil then
+    if safeFarmState.active or currentTween or next(farmMoveState.collisions) ~= nil or lastTeleportedCoin then
         farmMoveState.generation += 1
-        if currentTween then
-            pcall(function() currentTween:Cancel() end)
-            currentTween = nil
-        end
-        -- The server may already have placed the same root in the lobby.
-        restoreSafeFarm(false)
-        restoreFarmCollisions()
-        DestroyBody()
-        lastTeleportedCoin = nil
     end
+    if currentTween then
+        pcall(function() currentTween:Cancel() end)
+        currentTween = nil
+    end
+    local previousCharacter = safeFarmState.character or farmMoveState.character
+    -- A death/lobby transition may already have moved this same root.
+    restoreSafeFarm(false)
+    restoreFarmCollisions()
+    if previousCharacter and previousCharacter ~= LocalPlayer.Character then DestroyBody(previousCharacter) end
+    DestroyBody()
+    farmMoveState.character = nil
+    farmMoveState.lastPosition = nil
+    resetSafeTouchState()
+    table.clear(safeCoinCooldowns)
+    lastTeleportedCoin = nil
     farmRoundState.map = nil
+    farmRoundState.character, farmRoundState.root = nil, nil
+    farmRoundState.position, farmRoundState.at = nil, nil
 end
 
 local function applySafeFarm(character, humanoid, root)
@@ -2075,6 +2070,12 @@ function farmRoundState.allows(character, humanoid, root)
     local container = not spawns and getCoinContainer()
     local map = spawns and spawns.Parent or (container and container.Parent)
     if not map or map == workspace or not map.Parent then return false end
+    local function accept()
+        farmRoundState.map = map
+        farmRoundState.character, farmRoundState.root = character, root
+        farmRoundState.position, farmRoundState.at = root.Position, os.clock()
+        return true
+    end
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances = { character }
@@ -2090,24 +2091,21 @@ function farmRoundState.allows(character, humanoid, root)
         ancestor = ancestor.Parent
     end
     if surface and surface:IsDescendantOf(map) then
-        farmRoundState.map = map
-        return true
+        return accept()
     end
-    -- Once below the floor, continuity belongs to this root and this map only.
-    if farmRoundState.map == map and safeFarmState.active
-        and safeFarmState.character == character and safeFarmState.root == root
-        and safeFarmState.lastPosition then
-        local elapsed = math.max(0, os.clock() - (safeFarmState.updatedAt or os.clock()))
-        if (root.Position - safeFarmState.lastPosition).Magnitude <= math.max(12, elapsed * SAFE_FARM_MOVE_SPEED * 2 + 4) then
-            return true
+    -- Travel across gaps and below floors stays tied to this map and root.
+    if farmRoundState.map == map and farmRoundState.character == character
+        and farmRoundState.root == root and farmRoundState.position then
+        local elapsed = math.max(0, os.clock() - (farmRoundState.at or os.clock()))
+        if (root.Position - farmRoundState.position).Magnitude <= math.max(12, elapsed * FARM_MOVE_SPEED * 2 + 4) then
+            return accept()
         end
     end
     -- Spawn markers also cover the short airborne interval before floor contact.
     if spawns then
         for _, spawn in ipairs(spawns:GetChildren()) do
             if spawn:IsA("BasePart") and (root.Position - spawn.Position).Magnitude <= 24 then
-                farmRoundState.map = map
-                return true
+                return accept()
             end
         end
     end
@@ -2239,10 +2237,15 @@ local function waitForFarmTween(move, character, timeout, generation, safeOrient
             return false
         end
         local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-        if not humanoid or humanoid.Health <= 0 then
+        if not humanoid or humanoid.Health <= 0 or not IsAlive(LocalPlayer, roles) then
+            farmRoundState.stop()
             return false
         end
         if Options.AutoFarm ~= nil and not Options.AutoFarm:GetValue() then
+            return false
+        end
+        if not farmRoundState.allows(character, humanoid, character:FindFirstChild("HumanoidRootPart")) then
+            farmRoundState.stop()
             return false
         end
         if TrackCoinBag() then
@@ -2254,10 +2257,6 @@ local function waitForFarmTween(move, character, timeout, generation, safeOrient
                 return false
             end
             local root = character:FindFirstChild("HumanoidRootPart")
-            if not farmRoundState.allows(character, humanoid, root) then
-                farmRoundState.stop()
-                return false
-            end
             local coinPosition = getCoinPosition(targetCoin)
             if not root or not coinPosition
                 or not safeCoinPosition(coinPosition, root.Position, getSafeMurdererPosition()) then
@@ -2296,14 +2295,15 @@ local function safeFarmTravel(destination, humanoidRootPart, moveSpeed, safeOrie
             return false
         end
         local humanoid = character:FindFirstChildOfClass("Humanoid")
-        if not humanoid or humanoid.Health <= 0 then
+        if not humanoid or humanoid.Health <= 0 or not IsAlive(LocalPlayer, roles) then
+            farmRoundState.stop()
             return false
         end
         if Options.AutoFarm ~= nil and not Options.AutoFarm:GetValue() then
             return false
         end
-        if safeOrientation and (not isSafeFarmMode()
-            or not farmRoundState.allows(character, humanoid, humanoidRootPart)) then
+        if (safeOrientation and not isSafeFarmMode())
+            or not farmRoundState.allows(character, humanoid, humanoidRootPart) then
             farmRoundState.stop()
             return false
         end
@@ -2409,16 +2409,15 @@ local function AutoFarm()
             return
         end
         local character = LocalPlayer.Character
-        if not character then
-            return
-        end
-        local humanoid = character:FindFirstChildOfClass("Humanoid")
-        local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
-        if not humanoidRootPart then
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        local humanoidRootPart = character and character:FindFirstChild("HumanoidRootPart")
+        if not character or not humanoidRootPart or not humanoid or humanoid.Health <= 0
+            or not IsAlive(LocalPlayer, roles) then
+            farmRoundState.stop()
             return
         end
         local safeMode = isSafeFarmMode()
-        if safeMode and not farmRoundState.allows(character, humanoid, humanoidRootPart) then
+        if not farmRoundState.allows(character, humanoid, humanoidRootPart) then
             farmRoundState.stop()
             return
         end
@@ -2433,24 +2432,8 @@ local function AutoFarm()
             restoreSafeFarm()
         end
 
-        if not humanoid or humanoid.Health <= 0 then
-            if safeFarmState.active then
-                restoreSafeFarm()
-            end
-            DestroyBody()
-            return
-        end
-
-        if not IsAlive(LocalPlayer, roles)
-            or (not safeMode and not Murderer and not findMurdererPlayer() and #getCoinParts() == 0) then
-            if safeMode then
-                farmRoundState.stop()
-            else
-                if safeFarmState.active then
-                    restoreSafeFarm()
-                end
-                DestroyBody()
-            end
+        if not safeMode and not Murderer and not findMurdererPlayer() and #getCoinParts() == 0 then
+            farmRoundState.stop()
             return
         end
 
@@ -2647,19 +2630,21 @@ end
 
 local Noclipping
 local function NoclipLoop()
+    if flingBusy or not Options.AutoFarm:GetValue() then return end
     local character = LocalPlayer.Character
-    if flingBusy or not character or not Options.AutoFarm:GetValue() then
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if not character or not humanoid or not root or not IsAlive(LocalPlayer, roles) then
+        farmRoundState.stop()
         return
     end
-    local humanoid = character:FindFirstChildOfClass("Humanoid")
-    local root = character:FindFirstChild("HumanoidRootPart")
+    if not farmRoundState.allows(character, humanoid, root) then
+        farmRoundState.stop()
+        return
+    end
     if isSafeFarmMode() then
-        if not farmRoundState.allows(character, humanoid, root) then
-            farmRoundState.stop()
-        elseif not xpFullState.active then
-            applySafeFarm(character, humanoid, root)
-        end
-    elseif IsAlive(LocalPlayer, roles) then
+        if not xpFullState.active then applySafeFarm(character, humanoid, root) end
+    else
         applyFarmNoclip(character)
     end
 end
@@ -2904,6 +2889,8 @@ local function captureFlingState(player)
         workspaceProperties = {},
         cameraProperties = {},
         movers = {},
+        wasAlive = IsAlive(LocalPlayer, roles),
+        returnHome = true,
     }
     local function saveProperties(object, names, destination)
         if not object then return end
@@ -2974,6 +2961,8 @@ local function settleFlingState(state)
     -- Keep this snapshot tied to the original root across death and respawn.
     if not flingRuntime.ownsState(state) then return false end
     local settled = flingRuntime.zeroMotion(state)
+    if state.wasAlive and not IsAlive(LocalPlayer, roles) then state.returnHome = false end
+    if state.returnHome == false then return settled end
     local moved, atHome = pcall(function()
         state.root.CFrame = state.home
         return (state.root.Position - state.home.Position).Magnitude < 0.05
@@ -3082,6 +3071,10 @@ function flingRuntime.runLemresy(player, allowDead, state, deadline)
     local targetRoot, targetHumanoid = state.targetRoot, state.targetHumanoid
     local stopAt = math.min(os.clock() + flingRuntime.duration, deadline or math.huge)
     local function valid()
+        if state.wasAlive and not IsAlive(LocalPlayer, roles) then
+            state.returnHome = false
+            return false
+        end
         return os.clock() < stopAt and flingRuntime.ownsState(state) and not root.Anchored
             and player.Character == state.targetCharacter and targetRoot.Parent ~= nil
             and state.targetCharacter:FindFirstChild("HumanoidRootPart") == targetRoot
@@ -3137,15 +3130,28 @@ function flingRuntime.runLemresy(player, allowDead, state, deadline)
         for _, part in ipairs(state.parts) do
             if part.Parent then part.CanCollide = false end
         end
+        -- Actual contact needs collidable core parts on both assemblies.
+        for part in pairs(state.collisions) do
+            if part.Parent then
+                part.CanCollide = true
+                part.CollisionGroup = "Default"
+            end
+        end
         if humanoid and humanoid.Health > 0 then
             humanoid.Sit = false
             humanoid.AutoRotate = false
-            humanoid.PlatformStand = false
+            humanoid.PlatformStand = true
+            humanoid:ChangeState(Enum.HumanoidStateType.Physics)
         end
-        if state.inside then
-            root.CFrame = CFrame.new(targetRoot.Position) * CFrame.Angles(-math.pi / 2, 0, 0)
+        local destination = targetRoot.Position
+        if not state.inside then
+            destination += Vector3.new(math.random(-4, 4), 0, math.random(-4, 4))
+        end
+        if not state.contacted then
+            root.CFrame = CFrame.new(destination) * (state.inside and CFrame.Angles(-math.pi / 2, 0, 0) or targetRoot.CFrame.Rotation)
         else
-            root.CFrame = targetRoot.CFrame * CFrame.new(math.random(-4, 4), 0, math.random(-4, 4))
+            -- Translate only, retaining the rotation produced by BodyThrust.
+            root.CFrame = root.CFrame + (destination - root.Position)
         end
         state.targetPosition, state.sampledAt = targetRoot.Position, now
         state.contacted = true
@@ -3409,7 +3415,7 @@ AutoFarmModule:Toggle({
                     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
                     local root = character and character:FindFirstChild("HumanoidRootPart")
                     if not dead then
-                        dead = humanoid ~= nil and humanoid.Health <= 0
+                        dead = humanoid == nil or humanoid.Health <= 0 or not IsAlive(LocalPlayer, roles)
                     end
                     if dead then
                         clearXpFullState(character)

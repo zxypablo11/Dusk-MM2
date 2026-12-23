@@ -45,6 +45,7 @@ local frameMeta = {}
 frameMeta.__index=function(frame,key)
     if key == "LookVector" then return Vector3.new(0,0,-1) end
     if key == "UpVector" then return Vector3.new(0,math.cos(frame.pitch),math.sin(frame.pitch)) end
+    if key == "Rotation" then return CFrame.Angles(frame.pitch,0,0) end
 end
 frameMeta.__mul=function(a,b)
     return setmetatable({Position=a.Position+b.Position,pitch=a.pitch+b.pitch},frameMeta)
@@ -97,6 +98,10 @@ local target={Name="Target",Character=targetCharacter,Parent=true}
 local workspace={CurrentCamera={CFrame=CFrame.new(),CameraSubject=humanoid},Gravity=196.2,FallenPartsDestroyHeight=-500}
 local roles={}
 local Murderer=nil
+local roundAlive=true
+local function IsAlive(player)
+    return roundAlive and player.Character and player.Character.humanoid.Health>0
+end
 local VOID_Y=-500
 local farmMoveState={generation=0,collisions={}}
 local safeFarmState={active=false}
@@ -131,13 +136,22 @@ local function getgenv() return {} end
 local moduleCalls=0
 local module={fling=function() moduleCalls+=1; error("Unexpected external delegation") end}
 local beforeFrame,afterFrame=nil,nil
+local frameFailures={}
 local frames=0
+local function invokeFrame(callback)
+    if not callback then return end
+    local ok,message=pcall(callback,frames)
+    if not ok then
+        if not tostring(message):find("simulated",1,true) then frameFailures[#frameFailures+1]=message end
+        error(message)
+    end
+end
 local RunService={Heartbeat={Wait=function()
     frames+=1
     assert(frames<1000,"Fling frame budget exceeded")
     now+=0.1
-    if beforeFrame then beforeFrame(frames) end
-    if afterFrame then afterFrame(frames) end
+    invokeFrame(beforeFrame)
+    invokeFrame(afterFrame)
 end}}
 local function near(a,b) assert(math.abs(a-b)<0.00001,tostring(a).." ~= "..tostring(b)) end
 local function atHome()
@@ -168,7 +182,7 @@ class FlingTests(unittest.TestCase):
     def run_luau(self, body, prefix=""):
         with tempfile.TemporaryDirectory(prefix="mm2-fling-") as folder:
             script=Path(folder)/"check.luau"
-            script.write_text(MOCKS+prefix+actual_fling_block()+body+'\nprint("PASS")\n',encoding="utf-8")
+            script.write_text(MOCKS+prefix+actual_fling_block()+body+'\nassert(#frameFailures==0, tostring(frameFailures[1]))\nprint("PASS")\n',encoding="utf-8")
             result=subprocess.run([LUAU,str(script)],capture_output=True,text=True,timeout=15)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn("PASS",result.stdout)
@@ -383,9 +397,8 @@ atHome()
         self.run_luau(r'''
 root.CanCollide=false
 local blocked,contacts=false,0
-root.CanCollide=true
 partWriteHook=function(part,key,value)
-    if blocked and part==root and key=="CanCollide" and value==true then return false end
+    if blocked and part==root and key=="CanCollide" and value==false then return false end
 end
 beforeFrame=function()
     if hasContact() then
@@ -395,7 +408,7 @@ beforeFrame=function()
     end
 end
 assert(flingTarget(target,false)==false)
-assert(flingRuntime.pendingState~=nil and flingLastAt[target]==nil and not root.CanCollide)
+assert(flingRuntime.pendingState~=nil and flingLastAt[target]==nil and root.CanCollide)
 assert(not humanoid.PlatformStand and humanoid.AutoRotate and not humanoid.Sit)
 local previousContacts,previousGeneration=contacts,farmMoveState.generation
 targetRoot.AssemblyLinearVelocity=Vector3.zero
@@ -405,7 +418,7 @@ blocked=false
 beforeFrame=function()
     if hasContact() then targetRoot.AssemblyLinearVelocity=Vector3.new(251,0,0) end
 end
-assert(flingTarget(target,false)==true and root.CanCollide)
+assert(flingTarget(target,false)==true and not root.CanCollide)
 assert(flingRuntime.pendingState==nil)
 atHome()
 ''')
@@ -674,7 +687,7 @@ beforeFrame=function()
         assert(mover.ClassName=="BodyThrust" and mover.Parent==character:FindFirstChild("Torso"))
         near(mover.Force.X,12500);near(mover.Force.Y,0);near(mover.Force.Z,12500)
         near(mover.Location.X,-10);near(mover.Location.Y,5);near(mover.Location.Z,10)
-        for _,part in ipairs(character.parts) do assert(not part.CanCollide) end
+        for _,part in ipairs(character.parts) do assert(part.CanCollide) end
         assert(workspace.CurrentCamera.CameraSubject==targetHumanoid)
     end
 end
@@ -823,6 +836,62 @@ blocked=false;targetRoot.AssemblyLinearVelocity=Vector3.zero
 assert(flingTarget(target,false))
 assert(#movers==2 and movers[1].destroyed and movers[2].destroyed and not flingRuntime.pendingState)
 atHome()
+''')
+
+
+    def test_centered_contact_retains_physics_rotation_and_enables_contacts(self):
+        self.run_luau(r'''
+Murderer=target.Name
+local contacts=0
+local nextPitch=nil
+beforeFrame=function()
+    if hasContact() then
+        contacts+=1
+        assert(humanoid.PlatformStand and not humanoid.AutoRotate and not humanoid.Sit)
+        for part in pairs(flingRuntime.pendingState.collisions) do
+            assert(part.CanCollide and part.CollisionGroup=="Default")
+        end
+        near((root.Position-targetRoot.Position).Magnitude,0)
+        if nextPitch then near(root.CFrame.pitch,nextPitch) end
+        nextPitch=root.CFrame.pitch+0.45
+        root.CFrame=CFrame.new(root.Position)*CFrame.Angles(nextPitch,0,0)
+        if contacts==5 then targetCharacter:FindFirstChild("Head").AssemblyAngularVelocity=Vector3.new(40,0,0) end
+    end
+end
+assert(flingTarget(target,false) and contacts==5)
+assert(not humanoid.PlatformStand and humanoid.AutoRotate and not humanoid.Sit)
+assert(movers[1].destroyed)
+atHome()
+''')
+
+    def test_local_death_and_lobby_teleport_stop_contact_without_returning_to_old_home(self):
+        self.run_luau(r'''
+local deadAt=nil
+beforeFrame=function()
+    if hasContact() and not deadAt then
+        roundAlive=false
+        root.CFrame=CFrame.new(500,80,500)
+        deadAt=now
+        writes={}
+    end
+end
+assert(not flingTarget(target,false) and deadAt)
+near(root.Position.X,500);near(root.Position.Y,80);near(root.Position.Z,500)
+for _,write in ipairs(writes) do
+    assert(write.part~=root or write.key~="CFrame","Cleanup moved a dead/lobby character into the previous map")
+end
+assert(movers[1].destroyed and not flingBusy and not flingRuntime.pendingState)
+assert(not humanoid.PlatformStand and humanoid.AutoRotate and not humanoid.Sit)
+''')
+
+    def test_physical_health_death_interrupts_a_started_fling(self):
+        self.run_luau(r'''
+local contacts=0
+beforeFrame=function()
+    if hasContact() then contacts+=1;humanoid.Health=0 end
+end
+assert(not flingTarget(target,false) and contacts==1)
+assert(movers[1].destroyed and not flingBusy and not flingRuntime.pendingState)
 ''')
 
 

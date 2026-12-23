@@ -58,11 +58,18 @@ local mapAvailable = true
 local function TargetModel() return mapAvailable end
 local function getCoinContainer() return mapAvailable end
 local function getCoinParts() return {} end
-local farmRoundState = {allows=function() return true end,stop=function() end}
+local farmRoundState = {allows=function() return true end}
+
 local safeFarmState = { active = true }
 local farmMoveState = { generation = 0, collisions = {} }
 local xpFullState = { active = false, completed = false, character = character }
 local currentTween, lastTeleportedCoin, flingBusy = nil, {}, false
+function farmRoundState.stop()
+    if currentTween then currentTween:Cancel();currentTween=nil end
+    calls.restore+=safeFarmState.active and 1 or 0
+    calls.destroy+=1
+    safeFarmState.active=false
+end
 local function restoreSafeFarm() calls.restore += 1; safeFarmState.active = false end
 local function DestroyBody() calls.destroy += 1 end
 local function resetCharacter() calls.reset += 1 end
@@ -140,6 +147,16 @@ values.Mode = "Safe Mode"
 for _ = 1, 3 do AutoFarm() end
 assert(calls.safe == 3)
 assert(calls.reset == 0 and calls.restore == 0 and calls.destroy == 0 and calls.xp == 0)
+''', (AUTO_FARM,))
+
+    def test_dead_character_stops_safe_farm_and_clears_body(self):
+        self.run_luau('''
+alive = false
+values.Mode = "Safe Mode"
+safeFarmState.active = true
+AutoFarm()
+assert(calls.restore == 1 and calls.destroy == 1)
+assert(calls.safe == 0 and calls.reset == 0)
 ''', (AUTO_FARM,))
 
     def test_farm_is_suspended_during_fling_and_resumes_after(self):
