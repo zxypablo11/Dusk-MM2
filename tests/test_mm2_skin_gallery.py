@@ -342,7 +342,7 @@ local catalog, byKey = buildCatalog({
     keyed = { ItemType = "Knife", ItemName = "Aurora", Image = "rbxassetid://3003" },
     differentKey = { ItemType = "Gun", ItemName = "SUNRISE", ImageId = 4004 },
 })
-assert(#catalog == 2 and byKey.differentKey == nil)
+assert(#catalog == 2 and byKey.differentKey == byKey.named)
 assert(byKey.keyed.image == skinImageContent("rbxassetid://3003"))
 assert(byKey.named.image == skinImageContent(4004))
 assert(byKey.keyed.model == skinDatabase.keyed and byKey.named.model == skinDatabase.named)
@@ -381,7 +381,7 @@ local catalog, byKey = buildCatalog({
     otherKind = { ItemType = "Gun", ItemName = "Alpha", Rarity = "Godly", ImageId = 8008 },
 })
 local expected = { "ancient", "alpha", "zed", "otherKind", "gun", "chroma" }
-assert(#catalog == #expected and byKey.duplicate == nil)
+assert(#catalog == #expected and byKey.duplicate == byKey.alpha)
 for index, key in ipairs(expected) do assert(catalog[index].key == key) end
 assert(byKey.alpha.image == skinImageContent(7007))
 assert(byKey.otherKind.kind == "Gun" and byKey.otherKind.image == skinImageContent(8008))

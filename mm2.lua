@@ -1434,6 +1434,8 @@ local safeFarmState = {
     jumpHeight = nil,
 }
 
+local farmRoundState = { map = nil }
+
 local safeCoinCooldowns = setmetatable({}, { __mode = "k" })
 local safeTouchState = {
     coin = nil,
@@ -1547,7 +1549,7 @@ local function safeFarmHeight(now)
     return travel.lastY
 end
 
-local function restoreSafeFarm()
+local function restoreSafeFarm(returnHome)
     if not safeFarmState.active then
         return
     end
@@ -1561,7 +1563,7 @@ local function restoreSafeFarm()
         local root = character:FindFirstChild("HumanoidRootPart")
         local humanoid = character:FindFirstChildOfClass("Humanoid")
         if root and root == state.root then
-            if state.home then
+            if state.home and returnHome ~= false then
                 root.CFrame = state.home
             end
             root.AssemblyLinearVelocity = Vector3.zero
@@ -1585,7 +1587,27 @@ local function restoreSafeFarm()
     lastTeleportedCoin = nil
 end
 
+function farmRoundState.stop()
+    if safeFarmState.active or currentTween or next(farmMoveState.collisions) ~= nil then
+        farmMoveState.generation += 1
+        if currentTween then
+            pcall(function() currentTween:Cancel() end)
+            currentTween = nil
+        end
+        -- The server may already have placed the same root in the lobby.
+        restoreSafeFarm(false)
+        restoreFarmCollisions()
+        DestroyBody()
+        lastTeleportedCoin = nil
+    end
+    farmRoundState.map = nil
+end
+
 local function applySafeFarm(character, humanoid, root)
+    if not farmRoundState.allows(character, humanoid, root) then
+        farmRoundState.stop()
+        return
+    end
     if not (character and humanoid and root) or humanoid.Health <= 0
         or LocalPlayer.Character ~= character or character:FindFirstChild("HumanoidRootPart") ~= root then
         return
@@ -2043,6 +2065,55 @@ local function getCoinParts()
     return coins
 end
 
+function farmRoundState.allows(character, humanoid, root)
+    if not character or LocalPlayer.Character ~= character or not root or not root.Parent
+        or character:FindFirstChild("HumanoidRootPart") ~= root or not humanoid or humanoid.Health <= 0
+        or LocalPlayer:GetAttribute("Alive") == false or not IsAlive(LocalPlayer, roles) then
+        return false
+    end
+    local spawns = TargetModel("Spawns")
+    local container = not spawns and getCoinContainer()
+    local map = spawns and spawns.Parent or (container and container.Parent)
+    if not map or map == workspace or not map.Parent then return false end
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { character }
+    params.RespectCanCollide = true
+    local ok, floor = pcall(function()
+        return workspace:Raycast(root.Position + Vector3.new(0, 3, 0), Vector3.new(0, -128, 0), params)
+    end)
+    local surface = ok and floor and floor.Instance
+    local ancestor = surface
+    for _ = 1, 16 do
+        if not ancestor or ancestor == workspace then break end
+        if string.find(string.lower(ancestor.Name), "lobby", 1, true) then return false end
+        ancestor = ancestor.Parent
+    end
+    if surface and surface:IsDescendantOf(map) then
+        farmRoundState.map = map
+        return true
+    end
+    -- Once below the floor, continuity belongs to this root and this map only.
+    if farmRoundState.map == map and safeFarmState.active
+        and safeFarmState.character == character and safeFarmState.root == root
+        and safeFarmState.lastPosition then
+        local elapsed = math.max(0, os.clock() - (safeFarmState.updatedAt or os.clock()))
+        if (root.Position - safeFarmState.lastPosition).Magnitude <= math.max(12, elapsed * SAFE_FARM_MOVE_SPEED * 2 + 4) then
+            return true
+        end
+    end
+    -- Spawn markers also cover the short airborne interval before floor contact.
+    if spawns then
+        for _, spawn in ipairs(spawns:GetChildren()) do
+            if spawn:IsA("BasePart") and (root.Position - spawn.Position).Magnitude <= 24 then
+                farmRoundState.map = map
+                return true
+            end
+        end
+    end
+    return false
+end
+
 local function findCoin(humanoidRootPart, mode)
     if not humanoidRootPart or not humanoidRootPart.Parent then
         return nil
@@ -2183,6 +2254,10 @@ local function waitForFarmTween(move, character, timeout, generation, safeOrient
                 return false
             end
             local root = character:FindFirstChild("HumanoidRootPart")
+            if not farmRoundState.allows(character, humanoid, root) then
+                farmRoundState.stop()
+                return false
+            end
             local coinPosition = getCoinPosition(targetCoin)
             if not root or not coinPosition
                 or not safeCoinPosition(coinPosition, root.Position, getSafeMurdererPosition()) then
@@ -2227,7 +2302,9 @@ local function safeFarmTravel(destination, humanoidRootPart, moveSpeed, safeOrie
         if Options.AutoFarm ~= nil and not Options.AutoFarm:GetValue() then
             return false
         end
-        if safeOrientation and not isSafeFarmMode() then
+        if safeOrientation and (not isSafeFarmMode()
+            or not farmRoundState.allows(character, humanoid, humanoidRootPart)) then
+            farmRoundState.stop()
             return false
         end
         if TrackCoinBag() then
@@ -2341,6 +2418,10 @@ local function AutoFarm()
             return
         end
         local safeMode = isSafeFarmMode()
+        if safeMode and not farmRoundState.allows(character, humanoid, humanoidRootPart) then
+            farmRoundState.stop()
+            return
+        end
         if xpFullState.character ~= character then
             clearXpFullState(character)
         end
@@ -2363,7 +2444,7 @@ local function AutoFarm()
         if not IsAlive(LocalPlayer, roles)
             or (not Murderer and not findMurdererPlayer() and #getCoinParts() == 0) then
             if safeMode then
-                applySafeFarm(character, humanoid, humanoidRootPart)
+                farmRoundState.stop()
             else
                 if safeFarmState.active then
                     restoreSafeFarm()
@@ -2572,8 +2653,12 @@ local function NoclipLoop()
     end
     local humanoid = character:FindFirstChildOfClass("Humanoid")
     local root = character:FindFirstChild("HumanoidRootPart")
-    if isSafeFarmMode() and not xpFullState.active and humanoid and humanoid.Health > 0 and root then
-        applySafeFarm(character, humanoid, root)
+    if isSafeFarmMode() then
+        if not farmRoundState.allows(character, humanoid, root) then
+            farmRoundState.stop()
+        elseif not xpFullState.active then
+            applySafeFarm(character, humanoid, root)
+        end
     elseif IsAlive(LocalPlayer, roles) then
         applyFarmNoclip(character)
     end
@@ -2695,16 +2780,22 @@ local Target = TargetSection:Dropdown({
 })
 
 local FLING_COOLDOWN = 4
-local FLING_POWER = 4.5e8
 local FLING_MAX_DY = 140
 local SHERIFF_ROLES = { Sheriff = true, Hero = true }
 local MURDERER_ROLES = { Murderer = true }
 local flingLastAt = setmetatable({}, { __mode = "k" })
 local flingRuntime = {
-    contactFrames = 3,
     resetFrames = 2,
+    duration = 8,
+    iterations = 200,
     references = setmetatable({}, { __mode = "k" }),
 }
+
+function flingRuntime.isMurderer(player)
+    if Murderer == player.Name then return true end
+    local role = type(roles) == "table" and roles[player.Name]
+    return type(role) == "table" and (role.Role == "Murderer" or role.SelectedRole == "Murderer")
+end
 
 local function badVector(v)
     return v.X ~= v.X or v.Y ~= v.Y or v.Z ~= v.Z
@@ -2749,36 +2840,6 @@ local function releaseFlingPart(part)
     local releasedRef, readRef = flingRuntime.writeReference(part, "PhysicsRepRootRef", nil)
     return (releasedPart or (not ownedPart and not readPart))
         and (releasedRef or (not ownedRef and not readRef))
-end
-
-local function bindPhysicsRoot(part, target)
-    if not part then return false end
-    if typeof(sethiddenproperty) ~= "function" then
-        return typeof(gethiddenproperty) ~= "function"
-    end
-    local boundPart = flingRuntime.writeReference(part, "PhysicsRepRootPart", target)
-    local handleCtor = InstanceHandle
-    if handleCtor == nil and type(getgenv) == "function" then
-        local okGen, env = pcall(getgenv)
-        if okGen and type(env) == "table" then
-            handleCtor = rawget(env, "InstanceHandle")
-        end
-    end
-    local boundRef = false
-    if handleCtor ~= nil then
-        local madeRef, ref = pcall(function()
-            if type(handleCtor) == "table" and type(handleCtor.new) == "function" then
-                return handleCtor.new(target)
-            elseif typeof(handleCtor) == "function" then
-                return handleCtor(target)
-            end
-            return nil
-        end)
-        if madeRef and ref ~= nil then
-            boundRef = flingRuntime.writeReference(part, "PhysicsRepRootRef", ref)
-        end
-    end
-    return boundPart or boundRef
 end
 
 local function canFling(player, allowDead)
@@ -2836,7 +2897,32 @@ local function captureFlingState(player)
         parts = {},
         collisions = {},
         contacted = false,
+        inside = flingRuntime.isMurderer(player),
+        partProperties = {},
+        humanoidProperties = {},
+        humanoidStates = {},
+        workspaceProperties = {},
+        cameraProperties = {},
+        movers = {},
     }
+    local function saveProperties(object, names, destination)
+        if not object then return end
+        for _, name in ipairs(names) do
+            local ok, value = pcall(function() return object[name] end)
+            if ok and value ~= nil then destination[name] = value end
+        end
+    end
+    saveProperties(humanoid, { "WalkSpeed", "JumpPower", "JumpHeight", "HipHeight", "UseJumpPower" }, state.humanoidProperties)
+    for _, name in ipairs({ "Seated", "FallingDown", "Ragdoll", "GettingUp", "Running", "Physics" }) do
+        local enum = Enum.HumanoidStateType[name]
+        if enum and humanoid then
+            local ok, enabled = pcall(function() return humanoid:GetStateEnabled(enum) end)
+            if ok then state.humanoidStates[enum] = enabled end
+        end
+    end
+    saveProperties(workspace, { "Gravity", "FallenPartsDestroyHeight" }, state.workspaceProperties)
+    state.camera = workspace.CurrentCamera
+    saveProperties(state.camera, { "CameraSubject", "CameraType", "CFrame", "Focus" }, state.cameraProperties)
     local contactParts = {
         HumanoidRootPart = true, Torso = true, UpperTorso = true, LowerTorso = true, Head = true,
     }
@@ -2845,6 +2931,9 @@ local function captureFlingState(player)
             if part:IsA("BasePart") then
                 if owner == character then
                     table.insert(state.parts, part)
+                    local properties = {}
+                    saveProperties(part, { "CanCollide", "CollisionGroup", "Massless", "CanTouch", "Anchored" }, properties)
+                    state.partProperties[part] = properties
                 end
                 if contactParts[part.Name] then
                     state.collisions[part] = { canCollide = part.CanCollide, group = part.CollisionGroup }
@@ -2863,7 +2952,8 @@ end
 function flingRuntime.writeProperty(object, key, value)
     local ok, matched = pcall(function()
         object[key] = value
-        return object[key] == value
+        local actual = object[key]
+        return actual == value or (type(value) == "number" and value ~= value and actual ~= actual)
     end)
     return ok and matched
 end
@@ -2900,14 +2990,61 @@ function flingRuntime.restoreProperties(state)
             restored = collision and group and restored
         end
     end
+    for part, properties in pairs(state.partProperties) do
+        if part.Parent then
+            for property, value in pairs(properties) do
+                restored = flingRuntime.writeProperty(part, property, value) and restored
+            end
+        end
+    end
     local humanoid = state.humanoid
     if humanoid and humanoid.Parent then
+        for enum, enabled in pairs(state.humanoidStates) do
+            local ok = pcall(function() humanoid:SetStateEnabled(enum, enabled) end)
+            restored = ok and restored
+        end
+        for property, value in pairs(state.humanoidProperties) do
+            restored = flingRuntime.writeProperty(humanoid, property, value) and restored
+        end
         local platform = flingRuntime.writeProperty(humanoid, "PlatformStand", state.platformStand)
         local rotate = flingRuntime.writeProperty(humanoid, "AutoRotate", state.autoRotate)
         local sit = flingRuntime.writeProperty(humanoid, "Sit", state.sit)
         restored = platform and rotate and sit and restored
         if humanoid.Health > 0 and not state.platformStand and not state.sit then
             pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+            pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.Running) end)
+        end
+    end
+    return restored
+end
+
+function flingRuntime.stopDriver(state)
+    local stopped = true
+    for index = #state.movers, 1, -1 do
+        local mover = state.movers[index]
+        local ok = pcall(function() mover:Destroy() end)
+        if ok and not mover.Parent then
+            table.remove(state.movers, index)
+        else
+            stopped = false
+        end
+    end
+    return stopped
+end
+
+function flingRuntime.restoreEnvironment(state)
+    local restored = true
+    for property, value in pairs(state.workspaceProperties) do
+        restored = flingRuntime.writeProperty(workspace, property, value) and restored
+    end
+    local camera = state.camera
+    if camera and workspace.CurrentCamera == camera then
+        for property, value in pairs(state.cameraProperties) do
+            if property == "CameraSubject" and typeof(value) == "Instance" and not value.Parent then
+                local character = LocalPlayer.Character
+                value = character and character:FindFirstChildOfClass("Humanoid")
+            end
+            if value ~= nil then restored = flingRuntime.writeProperty(camera, property, value) and restored end
         end
     end
     return restored
@@ -2915,6 +3052,8 @@ end
 
 local function cleanupFlingState(state)
     if not state then return true end
+    local stopped = flingRuntime.stopDriver(state)
+    local environment = flingRuntime.restoreEnvironment(state)
     -- Retry both clears while the original attempt still owns movement.
     for _ = 1, 6 do
         releaseFlingPart(state.root)
@@ -2933,119 +3072,90 @@ local function cleanupFlingState(state)
     local released = releaseFlingPart(state.root)
     local settled = not flingRuntime.ownsState(state) or settleFlingState(state)
     local restored = flingRuntime.restoreProperties(state)
-    return (released or not state.root.Parent) and settled and restored
+    return stopped and environment and (released or not state.root.Parent) and settled and restored
 end
 
-function flingRuntime.runRepFling(player, allowDead, state, deadline)
-    if not state then return false end
+-- Contact and BodyThrust adapted from LemresyFlinger by Lemresy.
+-- https://github.com/lemresy/LemresyFlinger/blob/main/Main.lua
+function flingRuntime.runLemresy(player, allowDead, state, deadline)
     local root, humanoid = state.root, state.humanoid
     local targetRoot, targetHumanoid = state.targetRoot, state.targetHumanoid
-    if root.Anchored or targetRoot.Anchored or badVector(root.Position) or badVector(targetRoot.Position) then
-        return false
+    local stopAt = math.min(os.clock() + flingRuntime.duration, deadline or math.huge)
+    local function valid()
+        return os.clock() < stopAt and flingRuntime.ownsState(state) and not root.Anchored
+            and player.Character == state.targetCharacter and targetRoot.Parent ~= nil
+            and state.targetCharacter:FindFirstChild("HumanoidRootPart") == targetRoot
+            and not targetRoot.Anchored and (allowDead or (humanoid and humanoid.Health > 0))
+            and not badVector(root.Position) and not badVector(targetRoot.Position)
+            and not badVector(targetRoot.AssemblyLinearVelocity)
     end
-    local camera = workspace and workspace.CurrentCamera
-    local look = (camera and camera.CFrame and camera.CFrame.LookVector) or Vector3.new(0, 0, -1)
-    local flat = Vector3.new(look.X, 0, look.Z)
-    if badVector(flat) or flat.Magnitude < 0.05 then
-        flat = Vector3.new(0, 0, -1)
-    end
-    flat = flat.Unit
-    local thrust = (flat * 0.45 + Vector3.new(0, 0.55, 0)).Unit * FLING_POWER
-    releaseFlingPart(root)
-    if not settleFlingState(state) then return false end
-    local started = os.clock()
-    local flip, phase = 1, -flingRuntime.resetFrames
-    while os.clock() - started < 4 and (deadline == nil or os.clock() < deadline) do
+    if not valid() or targetHumanoid.Health <= 0 or targetHumanoid.Sit then return false end
+    -- A retry starts with the previous assembly released and stationary.
+    if not releaseFlingPart(root) or not settleFlingState(state) then return false end
+    for _ = 1, flingRuntime.resetFrames do
         RunService.Heartbeat:Wait()
-        if deadline and os.clock() >= deadline then return false end
-        if not flingRuntime.ownsState(state) or root.Anchored
-            or (not allowDead and not (humanoid and humanoid.Health > 0)) then
-            return false
-        end
-        if player.Character ~= state.targetCharacter then
-            return state.contacted and targetHumanoid.Health <= 0
-        end
+        if not valid() or targetHumanoid.Health <= 0 then return false end
+        if not settleFlingState(state) then return false end
+    end
+    local torso = state.character:FindFirstChild("Torso") or state.character:FindFirstChild("UpperTorso") or root
+    local thrust = Instance.new("BodyThrust")
+    state.movers[#state.movers + 1] = thrust
+    thrust.Name = "DuskLemresyThrust"
+    thrust.Force = Vector3.new(12500, 0, 12500)
+    thrust.Location = Vector3.new(-10, 5, 10)
+    thrust.Parent = torso
+    if state.camera and workspace.CurrentCamera == state.camera then
+        state.camera.CameraSubject = targetHumanoid
+    end
+    local head = state.targetCharacter:FindFirstChild("Head") or targetRoot
+    local function angularSpeed()
+        local velocity = head.AssemblyAngularVelocity or head.RotVelocity
+        return velocity and not badVector(velocity) and velocity.Magnitude or 0
+    end
+    local initialSpin = angularSpeed()
+    state.targetVelocity = targetRoot.AssemblyLinearVelocity
+    state.targetPosition, state.sampledAt = targetRoot.Position, os.clock()
+    for _ = 1, flingRuntime.iterations do
+        if not valid() then return false end
         if targetHumanoid.Health <= 0 then return state.contacted end
-        if not targetRoot.Parent or state.targetCharacter:FindFirstChild("HumanoidRootPart") ~= targetRoot
-            or targetRoot.Anchored or badVector(targetRoot.Position) or badVector(targetRoot.AssemblyLinearVelocity) then
-            return false
-        end
         local now = os.clock()
         if state.contacted then
             local velocity = targetRoot.AssemblyLinearVelocity
             local displacement = targetRoot.Position - state.targetPosition
             local elapsed = math.max(now - state.sampledAt, 1 / 240)
             local unexpectedVelocity = displacement * (1 / elapsed) - state.targetVelocity
-            if (velocity.Magnitude > 250 and (velocity - state.targetVelocity).Magnitude > 25)
+            local spin = angularSpeed()
+            if (spin >= 40 and (initialSpin < 40 or spin - initialSpin >= 40))
+                or (velocity.Magnitude > 250 and (velocity - state.targetVelocity).Magnitude > 25)
                 or (displacement.Magnitude > 25 and unexpectedVelocity.Magnitude > 250) then
                 return true
             end
-            state.targetPosition = targetRoot.Position
-            state.sampledAt = now
         end
-        if not state.contacted and not allowDead and (targetRoot.Position.Y < VOID_Y + 150
-            or math.abs(targetRoot.Position.Y - state.home.Position.Y) > FLING_MAX_DY
-            or targetRoot.AssemblyLinearVelocity.Magnitude > 340) then
+        if targetHumanoid.Sit or root.Position.Y <= (workspace.FallenPartsDestroyHeight or VOID_Y) + 200 then
             return false
         end
-        if phase < 0 then
-            -- Give the released, stationary assembly real frames before rebinding.
-            local released = releaseFlingPart(root)
-            if not settleFlingState(state) then return false end
-            if humanoid and humanoid.Health > 0 then
-                humanoid.PlatformStand = false
-                humanoid.AutoRotate = false
-                humanoid.Sit = false
-                pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end)
-            end
-            phase += 1
-            if phase == 0 and not released then return false end
-        elseif phase >= flingRuntime.contactFrames then
-            -- Leave overlap so a stalled contact cannot persist through the attempt.
-            local released, settled = releaseFlingPart(root), flingRuntime.zeroMotion(state)
-            if not released or not settled then return false end
-            root.CFrame = CFrame.new(targetRoot.Position + flat * (6 * flip) + Vector3.new(0, 2, 0))
-            phase += 1
-            if phase >= flingRuntime.contactFrames + flingRuntime.resetFrames then phase = 0 end
-        else
-            local needBind = phase == 0
-            if not needBind and typeof(gethiddenproperty) == "function" then
-                local read, bound = pcall(gethiddenproperty, root, "PhysicsRepRootPart")
-                needBind = not read or bound ~= targetRoot
-            end
-            if needBind and not bindPhysicsRoot(root, targetRoot) then return false end
-            if phase == 0 then
-                if humanoid and humanoid.Health > 0 then
-                    humanoid.PlatformStand = true
-                    humanoid.AutoRotate = false
-                    humanoid.Sit = false
-                    pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.Physics) end)
-                end
-            end
-            for part in pairs(state.collisions) do
-                if part.Parent then
-                    part.CanCollide = true
-                    part.CollisionGroup = "Default"
-                end
-            end
-            if not state.contacted then
-                state.targetVelocity = targetRoot.AssemblyLinearVelocity
-                state.targetPosition = targetRoot.Position
-                state.sampledAt = now
-            end
-            root.CFrame = CFrame.new(targetRoot.Position) * CFrame.Angles(-math.pi / 2, 0, 0)
-            root.AssemblyLinearVelocity = thrust
-            root.AssemblyAngularVelocity = Vector3.new(9e8 * flip, 9e8 * flip, 9e8 * flip)
-            flip = -flip
-            phase += 1
-            state.contacted = true
+        for _, part in ipairs(state.parts) do
+            if part.Parent then part.CanCollide = false end
         end
+        if humanoid and humanoid.Health > 0 then
+            humanoid.Sit = false
+            humanoid.AutoRotate = false
+            humanoid.PlatformStand = false
+        end
+        if state.inside then
+            root.CFrame = CFrame.new(targetRoot.Position) * CFrame.Angles(-math.pi / 2, 0, 0)
+        else
+            root.CFrame = targetRoot.CFrame * CFrame.new(math.random(-4, 4), 0, math.random(-4, 4))
+        end
+        state.targetPosition, state.sampledAt = targetRoot.Position, now
+        state.contacted = true
+        RunService.Heartbeat:Wait()
     end
     return false
 end
 
 local function runFling(player, allowDead, state, deadline)
-    return flingRuntime.runRepFling(player, allowDead, state, deadline)
+    return flingRuntime.runLemresy(player, allowDead, state, deadline)
 end
 
 flingTarget = function(player, allowDead, deadline)
@@ -3080,6 +3190,8 @@ flingTarget = function(player, allowDead, deadline)
     local cleanupOk, cleaned = pcall(cleanupFlingState, state)
     cleaned = cleanupOk and cleaned == true
     if not cleanupOk and state then
+        pcall(flingRuntime.stopDriver, state)
+        pcall(flingRuntime.restoreEnvironment, state)
         pcall(releaseFlingPart, state.root)
         pcall(settleFlingState, state)
         pcall(flingRuntime.restoreProperties, state)
@@ -5279,7 +5391,54 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
         return false
     end
 
+    function SkinModel.cloneVisual(source)
+        local clone, root
+        local ok = pcall(function()
+            clone = source:Clone()
+            if not clone then return end
+            root = clone:IsA("BasePart") and clone
+                or clone:FindFirstChild("Handle") or clone:FindFirstChildWhichIsA("BasePart", true)
+            if not root or not root:IsA("BasePart") then root = nil; return end
+            local objects = clone:GetDescendants()
+            if #objects > 1500 then root = nil; return end
+            for _, object in ipairs(objects) do
+                if object:IsA("LuaSourceContainer") or object:IsA("RemoteEvent") or object:IsA("RemoteFunction")
+                    or object:IsA("BindableEvent") or object:IsA("BindableFunction")
+                    or object:IsA("JointInstance") or object:IsA("WeldConstraint") or object:IsA("RigidConstraint")
+                    or object:IsA("BodyMover") or object:IsA("Constraint") or object:IsA("Humanoid") then
+                    object:Destroy()
+                end
+            end
+            local parts = { root }
+            for _, object in ipairs(objects) do
+                if object ~= root and object.Parent and object:IsA("BasePart") then parts[#parts + 1] = object end
+            end
+            for _, part in ipairs(parts) do
+                part.Anchored = false
+                part.CanCollide, part.CanTouch, part.CanQuery, part.Massless = false, false, false, true
+                if part ~= root then
+                    local offset = root.CFrame:ToObjectSpace(part.CFrame)
+                    part.Parent = root
+                    local weld = Instance.new("Weld")
+                    weld.Part0, weld.Part1, weld.C0, weld.Parent = root, part, offset, part
+                end
+            end
+            if clone ~= root then
+                root.Parent = nil
+                clone:Destroy()
+            end
+        end)
+        if not ok or not root then
+            if clone then pcall(function() clone:Destroy() end) end
+            if root then pcall(function() root:Destroy() end) end
+            return nil
+        end
+        return root
+    end
+
     function SkinModel.build(entry, data)
+        if typeof(data) == "Instance" then return SkinModel.cloneVisual(data) end
+        if type(data) ~= "table" then return nil end
         local references, unresolved = {}, {}
         local root = SkinModel.node(data, nil, references, unresolved)
         if not root then
@@ -5343,6 +5502,47 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
         return nil
     end
 
+    local function skinVisualIndex()
+        local index = {}
+        if not ReplicatedStorage then return index end
+        local pending, cursor = { ReplicatedStorage }, 1
+        while cursor <= #pending and cursor <= 6000 do
+            local object = pending[cursor]
+            cursor += 1
+            if object ~= ReplicatedStorage and (object:IsA("Tool") or object:IsA("Model") or object:IsA("BasePart")) then
+                local name = object.Name:lower()
+                if not index[name] then index[name] = object end
+            end
+            if #pending < 6000 and not object:IsA("LuaSourceContainer") then
+                for _, child in ipairs(object:GetChildren()) do
+                    if #pending >= 6000 then break end
+                    pending[#pending + 1] = child
+                end
+            end
+        end
+        return index
+    end
+
+    local function skinLiveModel(meta, key, name, image, index)
+        local source
+        for _, field in ipairs({ "Model", "WeaponModel", "DisplayModel" }) do
+            local value = meta[field]
+            if typeof(value) == "Instance" then source = value; break end
+            if type(value) == "string" and index[value:lower()] then source = index[value:lower()]; break end
+        end
+        source = source or index[key:lower()] or index[name:lower()]
+        if not source or not (source:IsA("BasePart") or source:IsA("Model") or source:IsA("Tool")) then return nil end
+        local root = source:IsA("BasePart") and source
+            or source:FindFirstChild("Handle") or source:FindFirstChildWhichIsA("BasePart", true)
+        if not root or not root:IsA("BasePart") or source.Archivable == false or root.Archivable == false then return nil end
+        local grip
+        if source:IsA("Tool") then
+            pcall(function() grip = { source.Grip:GetComponents() } end)
+        end
+        -- Thumbnail and inventory IDs never identify a mesh or model here.
+        return { d = source, h = source, g = grip, img = image, ch = meta.Chroma == true }
+    end
+
     local function readLiveWeapons()
         local ok, weapons = pcall(function()
             local database = ReplicatedStorage:FindFirstChild("Database")
@@ -5364,6 +5564,7 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
 
     local function buildCatalog(liveWeapons)
         local catalog, byKey, seen = {}, {}, {}
+        local visualIndex = skinVisualIndex()
         for key, entry in pairs(skinDatabase) do
             local kind = entry.t == "Knife" and "Knife" or (entry.t == "Gun" and "Gun" or nil)
             if kind and type(entry.nm) == "string" then
@@ -5403,7 +5604,10 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
                             end
                         end
                     end
-                    if existing and existing.image == "" then existing.image = image end
+                    if existing then
+                        byKey[key] = existing
+                        if existing.image == "" then existing.image = image end
+                    end
                     if kind and marker and not existing and not seen[marker] then
                         local item = {
                             key = key,
@@ -5412,7 +5616,7 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
                             rarity = meta.Rarity or "Unknown",
                             chroma = meta.Chroma == true,
                             image = image,
-                            model = nil,
+                            model = skinLiveModel(meta, key, name, image, visualIndex),
                             source = "live",
                         }
                         catalog[#catalog + 1] = item
@@ -6240,9 +6444,10 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
             return
         end
         local item = self.byKey[key]
-        if not item then
+        if not item or (item.source == "live" and not item.model) then
             return
         end
+        key = item.key
         local kind = item.kind
         local previous = self.selected[kind]
         if previous ~= key then
@@ -6293,7 +6498,7 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
         self.catalog, self.byKey = catalog, byKey
         for _, kind in ipairs({ "Knife", "Gun" }) do
             local key = self.selected[kind]
-            if key and not byKey[key] then
+            if key and (not byKey[key] or not byKey[key].model) then
                 self:ClearKind(kind)
             end
         end
@@ -6673,7 +6878,7 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
         end
         local result = { standard }
         for _, item in ipairs(controller:FilteredCatalog(kind, query)) do
-            if not isDefault(item) then result[#result + 1] = item end
+            if not isDefault(item) and (item.source ~= "live" or item.model) then result[#result + 1] = item end
         end
         return result
     end
@@ -6796,7 +7001,6 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
                 local item = card.item
                 if not gallery.alive or not item then return end
                 if item.source == "live" and not item.model then
-                    controller:Notify("No visual model is available for " .. item.name .. ".")
                     return
                 end
                 if item.key == false then

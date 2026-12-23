@@ -83,6 +83,7 @@ end
 local Options = {Mode=option("Safe Mode"), AutoFarm=option(true)}
 local farmMoveState = {generation=1, collisions={}}
 local safeFarmState = {active=false}
+local farmRoundState = {allows=function() return true end,stop=function() end}
 local safeCoinCooldowns = {}
 local lastTeleportedCoin = nil
 local currentTween = nil
@@ -531,27 +532,28 @@ near(root.Position.Y, 71)
 assert(safeFarmState.home.Position.Y == 80)
 ''')
 
-    def test_lobby_idle_guard_keeps_living_character_under_map(self):
+    def test_lobby_idle_guard_keeps_living_character_standing(self):
         setup = r'''
 alive = false
+farmRoundState.allows=function() return false end
+local stops=0
+farmRoundState.stop=function() stops+=1 end
 local xpFullState = {character=character, active=false, completed=false}
 local function clearXpFullState() error("Unexpected XP state reset") end
 local Murderer = nil
 local function findMurdererPlayer() return nil end
-local function DestroyBody() error("Lobby idle removed hover") end
+local function DestroyBody() end
 '''
         self.run_luau(setup + extract_function(self.source, "AutoFarm") + r'''
 AutoFarm()
-assert(safeFarmState.active and humanoid.PlatformStand and root.floating)
-near(root.Position.Y, 14)
+assert(not safeFarmState.active and not humanoid.PlatformStand and not root.floating)
+near(root.Position.Y, 20)
 AutoFarm()
-near(root.Position.Y, 14)
-alive = true
-AutoFarm()
-near(root.Position.Y, 14)
+assert(stops==2)
+near(root.Position.Y, 20)
 ''')
 
-    def test_noclip_step_hovers_before_round_and_respects_motion_owners(self):
+    def test_noclip_step_hovers_in_round_and_respects_motion_owners(self):
         setup = r'''
 alive = false
 local xpFullState = {active=false}

@@ -55,7 +55,7 @@ function CFrame.new(x,y,z)
 end
 function CFrame.Angles(x,y,z) return setmetatable({Position=Vector3.zero,pitch=x},frameMeta) end
 local function typeof(value) return type(value)=="table" and value._type or type(value) end
-local Enum={HumanoidStateType={GettingUp="GettingUp", Physics="Physics"}}
+local Enum={HumanoidStateType={GettingUp="GettingUp", Running="Running", Physics="Physics"}}
 local writes={}
 local partWriteHook=nil
 local function makePart(name,position)
@@ -95,6 +95,8 @@ local targetCharacter,targetHumanoid,targetRoot=makeCharacter(Vector3.new(10,20,
 local LocalPlayer={Name="Local",Character=character,Parent=true}
 local target={Name="Target",Character=targetCharacter,Parent=true}
 local workspace={CurrentCamera={CFrame=CFrame.new(),CameraSubject=humanoid},Gravity=196.2,FallenPartsDestroyHeight=-500}
+local roles={}
+local Murderer=nil
 local VOID_Y=-500
 local farmMoveState={generation=0,collisions={}}
 local safeFarmState={active=false}
@@ -127,7 +129,7 @@ local InstanceHandle={new=function(value) return {value=value} end}
 local Options=setmetatable({}, {__index=function() return {GetValue=function() return false end} end})
 local function getgenv() return {} end
 local moduleCalls=0
-local module={fling=function() moduleCalls+=1; error("Remote module must not execute") end}
+local module={fling=function() moduleCalls+=1; error("Unexpected external delegation") end}
 local beforeFrame,afterFrame=nil,nil
 local frames=0
 local RunService={Heartbeat={Wait=function()
@@ -146,11 +148,18 @@ local function atHome()
     assert(root.hidden.PhysicsRepRootRef==nil,"Hidden root handle remains bound after cleanup")
     assert(moduleCalls==0,"Driver delegated to the external fling module")
 end
+local movers={}
+local Instance={new=function(class)
+    local mover={ClassName=class,Parent=nil}
+    function mover:Destroy() self.Parent=nil; self.destroyed=true end
+    movers[#movers+1]=mover
+    return mover
+end}
 local function hasContact()
-    return (root.Position-targetRoot.Position).Magnitude<0.001
-        and math.abs(root.CFrame.pitch+math.pi/2)<0.00001
-        and root.AssemblyLinearVelocity.Magnitude>1e6
+    local mover=movers[#movers]
+    return mover and mover.Parent and (root.Position-targetRoot.Position).Magnitude<=6
 end
+
 '''
 
 
@@ -277,7 +286,7 @@ end
 assert(flingTarget(target,false,deadline)==false and contacts>0)
 local contactWrites=0
 for _,write in ipairs(writes) do
-    if write.part==root and write.key=="CFrame" and (write.value.Position-targetRoot.Position).Magnitude<0.001 then
+    if write.part==root and write.key=="CFrame" and (write.value.Position-targetRoot.Position).Magnitude<=6 then
         contactWrites+=1
         assert(write.at<deadline,"Driver wrote another center contact after its deadline")
     end
@@ -313,65 +322,7 @@ for _=1,3 do
 end
 ''')
 
-    def test_failed_attempt_then_successful_retry_gets_fresh_reset_and_binding(self):
-        self.run_luau(r'''
-local attempt,contacts,resetFrames,freshBindings=1,0,0,0
-hiddenWriteHook=function(part,key,value)
-    if attempt==2 and key=="PhysicsRepRootPart" and value==targetRoot then
-        assert(part.hidden.PhysicsRepRootPart==nil and part.hidden.PhysicsRepRootRef==nil,
-            "Retry rebound before both old references were clear")
-        for _,bodyPart in ipairs(character.parts) do
-            near(bodyPart.AssemblyLinearVelocity.Magnitude,0)
-            near(bodyPart.AssemblyAngularVelocity.Magnitude,0)
-        end
-        freshBindings+=1
-    end
-end
-beforeFrame=function()
-    if attempt==2 and (root.Position-Vector3.new(0,20,0)).Magnitude<0.001 then
-        resetFrames+=1
-    end
-    if hasContact() then
-        contacts+=1
-        if attempt==2 then targetRoot.AssemblyLinearVelocity=Vector3.new(251,0,0) end
-    end
-end
-assert(flingTarget(target,false)==false and contacts>0)
-atHome()
-assert(flingRuntime.pendingState==nil and flingLastAt[target]==nil)
-attempt=2
-for _,part in ipairs(character.parts) do
-    part.AssemblyLinearVelocity=Vector3.new(100,20,0)
-    part.AssemblyAngularVelocity=Vector3.new(0,40,0)
-end
-assert(flingTarget(target,false)==true)
-assert(resetFrames>=2 and freshBindings>0)
-assert(flingRuntime.pendingState==nil)
-atHome()
-''')
 
-    def test_stalled_contact_separates_and_reenters_before_success(self):
-        self.run_luau(r'''
-local contacts,gapFrames,reentered=0,0,false
-beforeFrame=function()
-    if hasContact() then
-        contacts+=1
-        if gapFrames>=2 then
-            reentered=true
-            targetRoot.AssemblyLinearVelocity=Vector3.new(251,0,0)
-        end
-    elseif contacts>0 and (root.Position-targetRoot.Position).Magnitude>5
-        and (root.Position-targetRoot.Position).Magnitude<10 then
-        gapFrames+=1
-        near(root.AssemblyLinearVelocity.Magnitude,0)
-        near(root.AssemblyAngularVelocity.Magnitude,0)
-        assert(root.hidden.PhysicsRepRootPart==nil and root.hidden.PhysicsRepRootRef==nil)
-    end
-end
-assert(flingTarget(target,false)==true and reentered)
-assert(contacts>=4 and gapFrames>=2)
-atHome()
-''')
 
     def test_transient_reference_clear_failures_retry_both_properties(self):
         for key in ("PhysicsRepRootPart", "PhysicsRepRootRef"):
@@ -402,97 +353,8 @@ assert(flingRuntime.pendingState==nil)
 atHome()
 '''.replace("RELEASE_KEY", key))
 
-    def test_failed_reference_release_blocks_retry_until_repaired(self):
-        for key in ("PhysicsRepRootPart", "PhysicsRepRootRef"):
-            for failure in ("error", "silent"):
-                with self.subTest(key=key, failure=failure):
-                    self.run_luau(r'''
-local failingKey,mode="RELEASE_KEY","FAILURE_MODE"
-local blocked,contacts,bindings=false,0,0
-hiddenWriteHook=function(part,key,value)
-    if value==targetRoot then bindings+=1 end
-    if blocked and key==failingKey and value==nil then
-        if mode=="silent" then return false end
-        error("persistent release failure")
-    end
-end
-beforeFrame=function()
-    if hasContact() then
-        contacts+=1
-        blocked=true
-        targetRoot.AssemblyLinearVelocity=Vector3.new(251,0,0)
-    end
-end
-assert(flingTarget(target,false)==false,"An unclean attempt reported success")
-assert(flingLastAt[target]==nil and flingRuntime.pendingState~=nil and not flingBusy)
-assert(root.hidden[failingKey]~=nil)
-local otherKey=failingKey=="PhysicsRepRootPart" and "PhysicsRepRootRef" or "PhysicsRepRootPart"
-assert(root.hidden[otherKey]==nil,"Independent reference clear was skipped")
-near(root.Position.X,0)
-near(root.AssemblyLinearVelocity.Magnitude,0)
-assert(not humanoid.PlatformStand and humanoid.AutoRotate and not humanoid.Sit)
-local previousContacts,previousBindings,previousGeneration=contacts,bindings,farmMoveState.generation
-targetRoot.AssemblyLinearVelocity=Vector3.zero
-assert(flingTarget(target,false)==false)
-assert(contacts==previousContacts and bindings==previousBindings)
-assert(farmMoveState.generation==previousGeneration and flingRuntime.pendingState~=nil)
-blocked=false
-beforeFrame=function()
-    if hasContact() then targetRoot.AssemblyLinearVelocity=Vector3.new(251,0,0) end
-end
-assert(flingTarget(target,false)==true,"Recovered release did not allow a clean retry")
-assert(flingRuntime.pendingState==nil and bindings>previousBindings)
-atHome()
-'''.replace("RELEASE_KEY", key).replace("FAILURE_MODE", failure))
 
-    def test_failed_release_without_getter_remembers_owned_bindings(self):
-        self.run_luau(r'''
-local savedGetter=gethiddenproperty
-beforeFrame=function()
-    if hasContact() then
-        targetRoot.AssemblyLinearVelocity=Vector3.new(251,0,0)
-        gethiddenproperty=nil
-        rejectHidden=true
-    end
-end
-assert(flingTarget(target,false)==false)
-assert(flingRuntime.pendingState~=nil and flingLastAt[target]==nil and not flingBusy)
-assert(root.hidden.PhysicsRepRootPart~=nil and root.hidden.PhysicsRepRootRef~=nil)
-rejectHidden=false
-gethiddenproperty=savedGetter
-targetRoot.AssemblyLinearVelocity=Vector3.zero
-beforeFrame=function()
-    if hasContact() then targetRoot.AssemblyLinearVelocity=Vector3.new(251,0,0) end
-end
-assert(flingTarget(target,false)==true)
-assert(flingRuntime.pendingState==nil)
-atHome()
-''')
 
-    def test_lost_hidden_apis_do_not_forget_live_owned_references(self):
-        self.run_luau(r'''
-local savedSetter,savedGetter=sethiddenproperty,gethiddenproperty
-beforeFrame=function()
-    if hasContact() then
-        targetRoot.AssemblyLinearVelocity=Vector3.new(251,0,0)
-        sethiddenproperty=nil
-        gethiddenproperty=nil
-    end
-end
-assert(flingTarget(target,false)==false)
-assert(flingRuntime.pendingState~=nil and flingLastAt[target]==nil and not flingBusy)
-assert(root.hidden.PhysicsRepRootPart~=nil and root.hidden.PhysicsRepRootRef~=nil)
-targetRoot.AssemblyLinearVelocity=Vector3.zero
-local previousGeneration=farmMoveState.generation
-assert(flingTarget(target,false)==false and farmMoveState.generation==previousGeneration)
-sethiddenproperty=savedSetter
-gethiddenproperty=savedGetter
-beforeFrame=function()
-    if hasContact() then targetRoot.AssemblyLinearVelocity=Vector3.new(251,0,0) end
-end
-assert(flingTarget(target,false)==true and flingRuntime.pendingState==nil)
-atHome()
-''')
 
     def test_first_wait_sees_cleared_references_and_zeroed_local_motion(self):
         self.run_luau(r'''
@@ -516,33 +378,14 @@ assert(flingTarget(target,false)==true)
 atHome()
 ''')
 
-    def test_dropped_binding_is_recreated_during_contact_burst(self):
-        self.run_luau(r'''
-local dropped,rebound=false,false
-hiddenWriteHook=function(part,key,value)
-    if dropped and key=="PhysicsRepRootPart" and value==targetRoot then rebound=true end
-end
-beforeFrame=function()
-    if hasContact() then
-        if not dropped then
-            root.hidden.PhysicsRepRootPart=nil
-            root.hidden.PhysicsRepRootRef=nil
-            dropped=true
-        elseif rebound then
-            targetRoot.AssemblyLinearVelocity=Vector3.new(251,0,0)
-        end
-    end
-end
-assert(flingTarget(target,false)==true and dropped and rebound)
-atHome()
-''')
 
     def test_unrestored_collision_property_blocks_retry_until_repaired(self):
         self.run_luau(r'''
 root.CanCollide=false
 local blocked,contacts=false,0
+root.CanCollide=true
 partWriteHook=function(part,key,value)
-    if blocked and part==root and key=="CanCollide" and value==false then return false end
+    if blocked and part==root and key=="CanCollide" and value==true then return false end
 end
 beforeFrame=function()
     if hasContact() then
@@ -552,7 +395,7 @@ beforeFrame=function()
     end
 end
 assert(flingTarget(target,false)==false)
-assert(flingRuntime.pendingState~=nil and flingLastAt[target]==nil and root.CanCollide)
+assert(flingRuntime.pendingState~=nil and flingLastAt[target]==nil and not root.CanCollide)
 assert(not humanoid.PlatformStand and humanoid.AutoRotate and not humanoid.Sit)
 local previousContacts,previousGeneration=contacts,farmMoveState.generation
 targetRoot.AssemblyLinearVelocity=Vector3.zero
@@ -562,7 +405,7 @@ blocked=false
 beforeFrame=function()
     if hasContact() then targetRoot.AssemblyLinearVelocity=Vector3.new(251,0,0) end
 end
-assert(flingTarget(target,false)==true and not root.CanCollide)
+assert(flingTarget(target,false)==true and root.CanCollide)
 assert(flingRuntime.pendingState==nil)
 atHome()
 ''')
@@ -597,23 +440,6 @@ assert(flingTarget(target,false)==true)
 atHome()
 ''', prefix="sethiddenproperty=nil; gethiddenproperty=nil\n")
 
-    def test_unsupported_reference_property_keeps_supported_part_binding(self):
-        self.run_luau(r'''
-hiddenWriteHook=function(part,key)
-    if key=="PhysicsRepRootRef" then error("unsupported property") end
-end
-hiddenReadHook=function(part,key)
-    if key=="PhysicsRepRootRef" then error("unsupported property") end
-end
-beforeFrame=function()
-    if hasContact() then
-        assert(root.hidden.PhysicsRepRootPart==targetRoot)
-        targetRoot.AssemblyLinearVelocity=Vector3.new(251,0,0)
-    end
-end
-assert(flingTarget(target,false)==true)
-atHome()
-''')
 
     def test_success_cooldown_blocks_an_immediate_second_attempt(self):
         self.run_luau(r'''
@@ -835,6 +661,168 @@ assert(canFling(target,true))
 targetHumanoid.Health=0
 assert(not canFling(target,true))
 assert(not canFling(LocalPlayer,true) and not canFling(nil,true))
+''')
+
+
+    def test_lemresy_force_location_and_torso_parent(self):
+        self.run_luau(r'''
+local contacts=0
+beforeFrame=function()
+    if hasContact() then
+        contacts+=1
+        local mover=movers[#movers]
+        assert(mover.ClassName=="BodyThrust" and mover.Parent==character:FindFirstChild("Torso"))
+        near(mover.Force.X,12500);near(mover.Force.Y,0);near(mover.Force.Z,12500)
+        near(mover.Location.X,-10);near(mover.Location.Y,5);near(mover.Location.Z,10)
+        for _,part in ipairs(character.parts) do assert(not part.CanCollide) end
+        assert(workspace.CurrentCamera.CameraSubject==targetHumanoid)
+    end
+end
+assert(not flingTarget(target,false) and contacts>0)
+assert(#movers==1 and movers[1].destroyed and not movers[1].Parent)
+assert(workspace.CurrentCamera.CameraSubject==humanoid)
+atHome()
+''')
+
+    def test_murderer_stays_centered_without_outside_offsets(self):
+        self.run_luau(r'''
+Murderer=target.Name
+local contacts=0
+beforeFrame=function()
+    if hasContact() then
+        contacts+=1
+        near((root.Position-targetRoot.Position).Magnitude,0)
+        near(root.CFrame.pitch,-math.pi/2)
+        if contacts==6 then targetRoot.AssemblyLinearVelocity=Vector3.new(251,0,0) end
+    end
+end
+assert(flingTarget(target,false) and contacts==6)
+atHome()
+''')
+
+    def test_role_table_also_selects_inside_contact(self):
+        self.run_luau(r'''
+roles[target.Name]={Role="Murderer"}
+beforeFrame=function()
+    if hasContact() then
+        near((root.Position-targetRoot.Position).Magnitude,0)
+        near(root.CFrame.pitch,-math.pi/2)
+        targetHumanoid.Health=0
+    end
+end
+assert(flingTarget(target,false))
+atHome()
+''')
+
+    def test_normal_target_has_only_lemresy_four_stud_offsets(self):
+        self.run_luau(r'''
+local offsets=0
+beforeFrame=function()
+    if hasContact() then
+        local delta=root.Position-targetRoot.Position
+        assert(math.abs(delta.X)<=4 and math.abs(delta.Z)<=4)
+        near(delta.Y,0)
+        if delta.Magnitude>0 then offsets+=1 end
+    end
+end
+assert(not flingTarget(target,false) and offsets>0)
+atHome()
+''')
+
+    def test_lemresy_head_spin_threshold_counts_new_response(self):
+        self.run_luau(r'''
+beforeFrame=function()
+    if hasContact() then targetCharacter:FindFirstChild("Head").AssemblyAngularVelocity=Vector3.new(40,0,0) end
+end
+assert(flingTarget(target,false))
+atHome()
+''')
+
+    def test_preexisting_spin_is_not_a_new_response(self):
+        self.run_luau(r'''
+targetCharacter:FindFirstChild("Head").AssemblyAngularVelocity=Vector3.new(50,0,0)
+assert(not flingTarget(target,false))
+atHome()
+''')
+
+    def test_sitting_target_does_not_create_force(self):
+        self.run_luau(r'''
+targetHumanoid.Sit=true
+assert(not flingTarget(target,false) and #movers==0)
+atHome()
+''')
+
+    def test_retry_creates_new_force_after_destroying_old_force(self):
+        self.run_luau(r'''
+assert(not flingTarget(target,false))
+assert(#movers==1 and movers[1].destroyed)
+local first=movers[1]
+local resetCount=0
+beforeFrame=function()
+    if not hasContact() and #movers==1 then
+        resetCount+=1
+        assert(first.destroyed and not first.Parent)
+        near(root.AssemblyLinearVelocity.Magnitude,0)
+    elseif hasContact() then
+        assert(movers[2]~=first and first.destroyed)
+        targetRoot.AssemblyLinearVelocity=Vector3.new(251,0,0)
+    end
+end
+assert(flingTarget(target,false) and resetCount>=2)
+assert(#movers==2 and movers[2].destroyed)
+atHome()
+''')
+
+    def test_camera_and_gait_properties_restore_after_error(self):
+        self.run_luau(r'''
+humanoid.WalkSpeed=22;humanoid.JumpHeight=9;humanoid.HipHeight=2.5
+root.Massless=false;root.CanTouch=true
+local originalCamera=workspace.CurrentCamera.CFrame
+beforeFrame=function()
+    if hasContact() then
+        humanoid.WalkSpeed=0;humanoid.JumpHeight=0;humanoid.HipHeight=-2
+        root.Massless=true;root.CanTouch=false
+        workspace.CurrentCamera.CFrame=CFrame.new(99,99,99)
+        error("simulated frame failure")
+    end
+end
+assert(not flingTarget(target,false))
+near(humanoid.WalkSpeed,22);near(humanoid.JumpHeight,9);near(humanoid.HipHeight,2.5)
+assert(not root.Massless and root.CanTouch and workspace.CurrentCamera.CFrame==originalCamera)
+assert(workspace.CurrentCamera.CameraSubject==humanoid and movers[1].destroyed)
+atHome()
+''')
+
+    def test_no_chat_commands_or_remote_driver_are_registered(self):
+        block=actual_fling_block()
+        self.assertIn("flingRuntime.runLemresy",block)
+        for forbidden in (".Chatted", "ChatEvent", "ChatMakeSystemMessage", "module:fling", "bindPhysicsRoot", "runRepFling"):
+            self.assertNotIn(forbidden,block)
+
+
+    def test_force_destroy_failure_blocks_retry_until_force_can_be_removed(self):
+        self.run_luau(r'''
+local blocked=true
+local contacts=0
+beforeFrame=function()
+    if hasContact() then
+        contacts+=1
+        local mover=movers[#movers]
+        function mover:Destroy()
+            if blocked then error("temporary destroy failure") end
+            self.Parent=nil;self.destroyed=true
+        end
+        targetRoot.AssemblyLinearVelocity=Vector3.new(251,0,0)
+    end
+end
+assert(not flingTarget(target,false))
+assert(flingRuntime.pendingState and #movers==1 and movers[1].Parent)
+local generation=farmMoveState.generation
+assert(not flingTarget(target,false) and #movers==1 and generation==farmMoveState.generation)
+blocked=false;targetRoot.AssemblyLinearVelocity=Vector3.zero
+assert(flingTarget(target,false))
+assert(#movers==2 and movers[1].destroyed and movers[2].destroyed and not flingRuntime.pendingState)
+atHome()
 ''')
 
 

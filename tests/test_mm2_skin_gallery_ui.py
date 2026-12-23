@@ -366,25 +366,15 @@ fallback.button.MouseLeave:Fire()
 assert(not fallback.hovered and knife.preview.Text == "Selected  /  Aurora Knife")
 ''')
 
-    def test_unavailable_live_card_cannot_select_enable_or_change_saved_choices(self):
+    def test_unavailable_live_card_is_hidden_without_changing_saved_choices(self):
         self.check_ui(r'''
 local item = engine.byKey["knife-aurora"]
 item.source, item.model = "live", nil
 gallery:Refresh()
-local card = cardFor(knife, item.key)
-assert(card.rarity.Text == "Preview unavailable")
-assert(card.image.Visible and card.image.Image == item.image)
-card.button.Activated:Fire()
+for _, current in ipairs(knife.items) do assert(current.key ~= item.key) end
 assert(not engine.enabled and next(engine.selected) == nil)
 assert(#engine.calls.select == 0 and #engine.calls.enabled == 0 and Window.Config.touches == 0)
-assert(engine.calls.notifications[1] == "No visual model is available for Aurora Knife.")
-engine:Select("knife-ebony")
-engine:Select("gun-aurora")
-engine:SetEnabled(true)
-card.button.Activated:Fire()
-assert(engine.enabled and engine.selected.Knife == "knife-ebony" and engine.selected.Gun == "gun-aurora")
-assert(#engine.calls.select == 2 and #engine.calls.enabled == 1 and #engine.calls.notifications == 2)
-assert(Window.Config.touches == 0)
+assert(#engine.calls.notifications == 0)
 ''')
 
     def test_default_image_updates_existing_standard_cards_when_selection_changes(self):

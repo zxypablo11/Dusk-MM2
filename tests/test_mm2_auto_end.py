@@ -58,6 +58,7 @@ local mapAvailable = true
 local function TargetModel() return mapAvailable end
 local function getCoinContainer() return mapAvailable end
 local function getCoinParts() return {} end
+local farmRoundState = {allows=function() return true end,stop=function() end}
 local safeFarmState = { active = true }
 local farmMoveState = { generation = 0, collisions = {} }
 local xpFullState = { active = false, completed = false, character = character }
