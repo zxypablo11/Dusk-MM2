@@ -2771,8 +2771,8 @@ local MURDERER_ROLES = { Murderer = true }
 local flingLastAt = setmetatable({}, { __mode = "k" })
 local flingRuntime = {
     resetFrames = 2,
-    duration = 1.5,
-    iterations = 24,
+    duration = 8,
+    iterations = 200,
     references = setmetatable({}, { __mode = "k" }),
 }
 
@@ -3150,16 +3150,32 @@ function flingRuntime.runLemresy(player, allowDead, state, deadline)
             root.CFrame = root.CFrame + (destination - root.Position)
         end
         -- Hidden touch-fling velocity pulse: collide the target with a huge one-frame local speed.
-        local contactVelocity = root.Velocity
+        local contactVelocity = root.AssemblyLinearVelocity
+        if typeof(contactVelocity) ~= "Vector3" then contactVelocity = root.Velocity end
         if typeof(contactVelocity) == "Vector3" and not badVector(contactVelocity) then
-            pcall(function() root.Velocity = contactVelocity * 10000 + Vector3.new(0, 10000, 0) end)
+            local function setRootVelocity(value)
+                pcall(function() root.AssemblyLinearVelocity = value end)
+                pcall(function()
+                    if typeof(root.Velocity) == "Vector3" then root.Velocity = value end
+                end)
+            end
+            -- Standing still must still launch through the target: aim a horizontal base velocity from home.
+            local baseVelocity = contactVelocity
+            local horizontal = Vector3.new(contactVelocity.X, 0, contactVelocity.Z)
+            if horizontal.Magnitude < 1 then
+                local approach = targetRoot.Position - state.home.Position
+                horizontal = Vector3.new(approach.X, 0, approach.Z)
+                if horizontal.Magnitude < 0.01 then horizontal = Vector3.new(1, 0, 0) end
+                baseVelocity = Vector3.new(horizontal.Unit.X, contactVelocity.Y, horizontal.Unit.Z)
+            end
+            setRootVelocity(baseVelocity * 10000 + Vector3.new(0, 10000, 0))
             pcall(function() RunService.RenderStepped:Wait() end)
             if flingRuntime.ownsState(state) then
-                pcall(function() root.Velocity = contactVelocity end)
+                setRootVelocity(contactVelocity)
                 pcall(function() RunService.Stepped:Wait() end)
             end
             if flingRuntime.ownsState(state) and humanoid and humanoid.Health > 0 then
-                pcall(function() root.Velocity = contactVelocity + Vector3.new(0, movel, 0) end)
+                setRootVelocity(contactVelocity + Vector3.new(0, movel, 0))
             end
             movel = -movel
         end

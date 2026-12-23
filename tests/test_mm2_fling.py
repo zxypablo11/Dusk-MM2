@@ -756,12 +756,15 @@ atHome()
         self.run_luau(r'''
 root.Velocity=Vector3.zero
 writes={}
-local spikeSeen,verticalSeen=false,false
+local spikeSeen,assemblySpikeSeen,verticalSeen=false,false,false
 local contacts=0
 beforeFrame=function()
     for _,write in ipairs(writes) do
         if write.part==root and write.key=="Velocity" and write.value.Y>=10000 then
             spikeSeen=true
+        end
+        if write.part==root and write.key=="AssemblyLinearVelocity" and write.value.Y>=10000 then
+            assemblySpikeSeen=true
         end
         if write.part==root and write.key=="Velocity" and math.abs(write.value.Y)<=0.11 then
             verticalSeen=true
@@ -774,8 +777,20 @@ beforeFrame=function()
 end
 assert(flingTarget(target,false)==true)
 assert(spikeSeen,"Hidden touch-fling velocity spike was never applied")
+assert(assemblySpikeSeen,"Touch-fling spike did not reach AssemblyLinearVelocity")
 assert(verticalSeen,"Hidden touch-fling restored/step velocity was never applied")
 near(root.Velocity.Magnitude,0)
+atHome()
+''')
+
+    def test_touch_fling_pulse_runs_for_extended_attempt(self):
+        self.run_luau(r'''
+local contacts=0
+beforeFrame=function()
+    if hasContact() then contacts+=1 end
+end
+assert(flingTarget(target,false)==false)
+assert(contacts>24,"Extended fling attempt ended after too few contact cycles")
 atHome()
 ''')
 
