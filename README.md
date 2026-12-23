@@ -62,6 +62,8 @@ Fling target resolution: `Fling Murderer`/`Fling Sheriff` and Auto End Round now
 
 Hidden touch-fling pulse: while the local character is in centered contact with the target, each contact cycle applies the Touch Fling velocity pulse (`Velocity * 10000 + (0, 10000, 0)`, RenderStepped wait, restore original velocity, Stepped wait, alternating `±0.1` vertical step) before the next Heartbeat. Cleanup zeroes both `AssemblyLinearVelocity` and legacy `Velocity`/`AssemblyAngularVelocity`, so the local character does not keep flying or slide after the fling.
 
+Fling movement unblock: fling attempts are capped to 24 frames/1.5s, cleanup holds the character for only 3 settle frames instead of the old 1.5s watch loop, and every target is centered at its exact root position instead of using ±4 Stud offsets. Hidden-property release no longer treats readable engine defaults as owned handles, so a failed read can no longer leave `pendingState` stuck and freeze every later fling attempt before contact.
+
 ## Offline tests
 
 Install Python and the official Luau CLI. From the repository root, set `LUAU_BIN` to the interpreter path and run the tests. For example, in PowerShell with Luau extracted to `C:\Tools\Luau` run the following commands.

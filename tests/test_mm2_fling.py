@@ -134,6 +134,7 @@ local hiddenWrites={}
 local hiddenAttempts={}
 local rejectHidden=false
 local hiddenWriteHook,hiddenReadHook=nil,nil
+local hiddenReadDefault=false
 local function sethiddenproperty(part,key,value)
     hiddenAttempts[#hiddenAttempts+1]={part=part,key=key,value=value,at=now}
     if rejectHidden then error("hidden property unavailable") end
@@ -143,6 +144,7 @@ local function sethiddenproperty(part,key,value)
 end
 local function gethiddenproperty(part,key)
     if hiddenReadHook then hiddenReadHook(part,key) end
+    if part.hidden[key]==nil and hiddenReadDefault then return part end
     return part.hidden[key]
 end
 local InstanceHandle={new=function(value) return {value=value} end}
@@ -322,7 +324,7 @@ for _,write in ipairs(writes) do
         assert(write.at<deadline,"Driver wrote another center contact after its deadline")
     end
 end
-assert(contactWrites>0 and now>deadline+1.5)
+assert(contactWrites>0 and now>deadline)
 assert(flingLastAt[target]==nil)
 atHome()
 ''')
@@ -440,24 +442,18 @@ assert(flingRuntime.pendingState==nil)
 atHome()
 ''')
 
-    def test_cleanup_also_removes_small_late_motion_before_releasing_busy(self):
+    def test_cleanup_releases_character_for_movement_quickly(self):
         self.run_luau(r'''
-local contacted,homeFrames,impulses=false,0,0
+local contacted,homeFrames=false,0
 beforeFrame=function()
     if hasContact() then contacted=true end
     if contacted and (root.Position-Vector3.new(0,20,0)).Magnitude<0.001 then
         homeFrames+=1
-        if homeFrames>6 then
-            assert(flingBusy)
-            root.CFrame=CFrame.new(1,20,0)
-            root.AssemblyLinearVelocity=Vector3.new(10,0,0)
-            root.AssemblyAngularVelocity=Vector3.new(0,1,0)
-            impulses+=1
-        end
     end
 end
-assert(flingTarget(target,false)==false and impulses>1)
+assert(flingTarget(target,false)==false and contacted)
 assert(flingRuntime.pendingState==nil)
+assert(homeFrames<=3,"Cleanup kept holding the character at home")
 atHome()
 ''')
 
@@ -579,6 +575,18 @@ assert(flingTarget(target,false)==false)
 atHome()
 ''')
 
+    def test_readable_hidden_default_does_not_block_flings_or_cleanup(self):
+        self.run_luau(r'''
+hiddenReadDefault=true
+beforeFrame=function()
+    if hasContact() then targetRoot.AssemblyLinearVelocity=Vector3.new(251,0,0) end
+end
+assert(flingTarget(target,false)==true)
+assert(flingRuntime.pendingState==nil)
+assert(not flingBusy)
+atHome()
+''')
+
     def test_cleanup_restores_both_characters_collision_groups_and_humanoid_flags(self):
         self.run_luau(r'''
 local original={}
@@ -626,7 +634,7 @@ assert(next(farmMoveState.collisions)==nil)
 atHome()
 ''')
 
-    def test_late_cleanup_impulse_is_settled_while_busy(self):
+    def test_short_cleanup_settles_residual_impulse_while_busy(self):
         self.run_luau(r'''
 local contacted,lateImpulse=false,false
 local homeFrames=0
@@ -635,7 +643,7 @@ beforeFrame=function()
     if hasContact() then contacted=true end
     if contacted and (root.Position-Vector3.new(0,20,0)).Magnitude<0.001 then
         homeFrames+=1
-        if homeFrames==7 then
+        if homeFrames==2 then
             lateImpulse=true
             root.CFrame=CFrame.new(100,80,0)
             root.AssemblyLinearVelocity=Vector3.new(500,0,0)
@@ -644,7 +652,7 @@ beforeFrame=function()
     end
 end
 assert(flingTarget(target,false)==false and lateImpulse)
-assert(homeFrames>7,"Watch phase ended immediately after late impulse")
+assert(homeFrames<=3,"Cleanup kept blocking after settling")
 atHome()
 ''')
 
@@ -801,18 +809,17 @@ assert(flingTarget(target,false))
 atHome()
 ''')
 
-    def test_normal_target_has_only_lemresy_four_stud_offsets(self):
+    def test_normal_target_is_centered_for_direct_entry(self):
         self.run_luau(r'''
-local offsets=0
+local contacts=0
 beforeFrame=function()
     if hasContact() then
+        contacts+=1
         local delta=root.Position-targetRoot.Position
-        assert(math.abs(delta.X)<=4 and math.abs(delta.Z)<=4)
-        near(delta.Y,0)
-        if delta.Magnitude>0 then offsets+=1 end
+        near(delta.Magnitude,0)
     end
 end
-assert(not flingTarget(target,false) and offsets>0)
+assert(not flingTarget(target,false) and contacts>0)
 atHome()
 ''')
 

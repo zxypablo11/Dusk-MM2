@@ -2771,8 +2771,8 @@ local MURDERER_ROLES = { Murderer = true }
 local flingLastAt = setmetatable({}, { __mode = "k" })
 local flingRuntime = {
     resetFrames = 2,
-    duration = 8,
-    iterations = 200,
+    duration = 1.5,
+    iterations = 24,
     references = setmetatable({}, { __mode = "k" }),
 }
 
@@ -2823,10 +2823,10 @@ local function releaseFlingPart(part)
     -- One failed clear must never prevent the other reference from clearing.
     local tracked = flingRuntime.references[part] or {}
     local ownedPart, ownedRef = tracked.PhysicsRepRootPart, tracked.PhysicsRepRootRef
-    local releasedPart, readPart = flingRuntime.writeReference(part, "PhysicsRepRootPart", nil)
-    local releasedRef, readRef = flingRuntime.writeReference(part, "PhysicsRepRootRef", nil)
-    return (releasedPart or (not ownedPart and not readPart))
-        and (releasedRef or (not ownedRef and not readRef))
+    local releasedPart = flingRuntime.writeReference(part, "PhysicsRepRootPart", nil)
+    local releasedRef = flingRuntime.writeReference(part, "PhysicsRepRootRef", nil)
+    -- This driver never owns those handles; readable engine defaults must not block cleanup.
+    return (releasedPart or not ownedPart) and (releasedRef or not ownedRef)
 end
 
 local function canFling(player, allowDead)
@@ -3048,17 +3048,10 @@ local function cleanupFlingState(state)
     if not state then return true end
     local stopped = flingRuntime.stopDriver(state)
     local environment = flingRuntime.restoreEnvironment(state)
-    -- Retry both clears while the original attempt still owns movement.
-    for _ = 1, 6 do
+    -- Retry both clears and return home for only a few frames, then hand movement back.
+    for _ = 1, 3 do
         releaseFlingPart(state.root)
         if not flingRuntime.ownsState(state) then break end
-        settleFlingState(state)
-        local waited = pcall(function() RunService.Heartbeat:Wait() end)
-        if not waited then break end
-    end
-    local watchStarted = os.clock()
-    while flingRuntime.ownsState(state) and os.clock() - watchStarted < 1.5 do
-        releaseFlingPart(state.root)
         settleFlingState(state)
         local waited = pcall(function() RunService.Heartbeat:Wait() end)
         if not waited then break end
@@ -3150,9 +3143,6 @@ function flingRuntime.runLemresy(player, allowDead, state, deadline)
             humanoid:ChangeState(Enum.HumanoidStateType.Physics)
         end
         local destination = targetRoot.Position
-        if not state.inside then
-            destination += Vector3.new(math.random(-4, 4), 0, math.random(-4, 4))
-        end
         if not state.contacted then
             root.CFrame = CFrame.new(destination) * (state.inside and CFrame.Angles(-math.pi / 2, 0, 0) or targetRoot.CFrame.Rotation)
         else
