@@ -216,7 +216,6 @@ do
         table.clear(bagState)
     end)
 end
-local GunHook, speed = nil, nil
 local VOID_Y = workspace.FallenPartsDestroyHeight
 local MAX_Y = 5000
 local LIMIT_TIME = 5
@@ -291,14 +290,15 @@ do
                 end
             end
         end
+        return nil
     end
 
     local toggle = Window.SettingsTab and findSetting(Window.SettingsTab, "Card descriptions")
     if toggle then
         toggle:Set(false, true)
     end
-    for _, module in ipairs(Window:Modules()) do
-        module.StateChanged:Fire("Description")
+    for _, settingsModule in ipairs(Window:Modules()) do
+        settingsModule.StateChanged:Fire("Description")
     end
 end
 
@@ -462,7 +462,7 @@ Options = setmetatable({}, {
 })
 getgenv().Options = Options
 
-local function isMobileDevice()
+local function _isMobileDevice()
     return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
 end
 
@@ -594,6 +594,7 @@ local function findGunDrop()
     if TargetModel("Spawns") then 
         return TargetModel("Spawns").Parent:FindFirstChild("GunDrop") or false
     end
+    return nil
 end
 
 local roleSyncState = {
@@ -614,7 +615,7 @@ local function extractRoleTable(payload)
     return payload
 end
 
-local function roleNameOf(entry)
+local function roleNameOf(entry: unknown)
     if type(entry) ~= "table" then
         return nil
     end
@@ -868,7 +869,7 @@ local function IsAlive(Player, roleTable)
         and (char:FindFirstChild("HumanoidRootPart") ~= nil or char.PrimaryPart ~= nil)
 end
 
-local function Fetch(itemName)
+local function _Fetch(itemName)
     local lower = string.lower(tostring(itemName or ""))
     if string.find(lower, "knife", 1, true) then
         return findToolHolder("Knife")
@@ -901,13 +902,13 @@ function CoinAttribute(part, CheckCoin)
     local partPosition = part.Position
     local humanoidPosition = root.Position
 
-    if (partPosition - humanoidPosition).Magnitude <= 4 and shared.Premium then wait()
+    if (partPosition - humanoidPosition).Magnitude <= 4 and shared.Premium then task.wait()
         firetouchinterest(part, root, 1)
-        wait(.1)
+        task.wait(.1)
         firetouchinterest(part, root, 0)
         part:Destroy()
     end
-    if (partPosition - humanoidPosition).Magnitude <= 2 then wait(.1)
+    if (partPosition - humanoidPosition).Magnitude <= 2 then task.wait(.1)
         part.Name = "vertex_collected"
     end
 
@@ -996,6 +997,7 @@ local function tween_teleport(TargetFrame, Time, SlowDown, fullywait, coin)
         end
         return move
     end
+    return nil
 end
 
 local function findMurdererPlayer()
@@ -2100,7 +2102,6 @@ local function findCoin(humanoidRootPart, mode)
     return nil
 end
 
-local speed 
 
 local function isFiniteVector3(vector)
     if typeof(vector) ~= "Vector3" then
@@ -2299,8 +2300,6 @@ local function teleportToCoin(targetCoin, humanoidRootPart)
     if not targetPosition then
         return false
     end
-
-    speed = FARM_MOVE_SPEED
 
     if isSafeFarmMode() then
         if not TrackCoinBag() and CoinAttribute(targetCoin, true) then
@@ -2565,6 +2564,7 @@ local function DestroyHighlights()
     end
 end
 
+local Noclipping
 local function NoclipLoop()
     local character = LocalPlayer.Character
     if flingBusy or not character or not Options.AutoFarm:GetValue() then
@@ -2662,7 +2662,7 @@ Tabs.Main:Module({
                         local Humanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
 
                         if IsAlive(LocalPlayer, roles) and Murderer ~= LocalPlayer.Name and Humanoid and findGunDrop() and (TrackCoinBag() or not Options.AutoFarm:GetValue()) then
-                            local distance = (MurdererHumanoid.Position - findGunDrop().Position).magnitude
+                            local _distance = (MurdererHumanoid.Position - findGunDrop().Position).magnitude
                             local gunDrop = findGunDrop()
 
                             if gunDrop then
@@ -2700,21 +2700,63 @@ local FLING_MAX_DY = 140
 local SHERIFF_ROLES = { Sheriff = true, Hero = true }
 local MURDERER_ROLES = { Murderer = true }
 local flingLastAt = setmetatable({}, { __mode = "k" })
+local flingRuntime = {
+    contactFrames = 3,
+    resetFrames = 2,
+    references = setmetatable({}, { __mode = "k" }),
+}
 
 local function badVector(v)
     return v.X ~= v.X or v.Y ~= v.Y or v.Z ~= v.Z
         or math.abs(v.X) == math.huge or math.abs(v.Y) == math.huge or math.abs(v.Z) == math.huge
 end
 
+function flingRuntime.writeReference(part, key, value)
+    local wrote = false
+    if typeof(sethiddenproperty) == "function" then
+        local ok, result = pcall(sethiddenproperty, part, key, value)
+        wrote = ok and result ~= false
+    end
+    local tracked = flingRuntime.references[part]
+    if wrote and value ~= nil then
+        tracked = tracked or {}
+        tracked[key] = true
+        flingRuntime.references[part] = tracked
+    end
+    local matched, readable = wrote, false
+    if typeof(gethiddenproperty) == "function" then
+        local read, current = pcall(gethiddenproperty, part, key)
+        if read then
+            matched, readable = current == value, true
+        end
+    end
+    if matched and value == nil and tracked then
+        tracked[key] = nil
+        if next(tracked) == nil then flingRuntime.references[part] = nil end
+    end
+    return matched, readable
+end
+
+local function releaseFlingPart(part)
+    if not part then return true end
+    if typeof(sethiddenproperty) ~= "function" and typeof(gethiddenproperty) ~= "function" then
+        return flingRuntime.references[part] == nil
+    end
+    -- One failed clear must never prevent the other reference from clearing.
+    local tracked = flingRuntime.references[part] or {}
+    local ownedPart, ownedRef = tracked.PhysicsRepRootPart, tracked.PhysicsRepRootRef
+    local releasedPart, readPart = flingRuntime.writeReference(part, "PhysicsRepRootPart", nil)
+    local releasedRef, readRef = flingRuntime.writeReference(part, "PhysicsRepRootRef", nil)
+    return (releasedPart or (not ownedPart and not readPart))
+        and (releasedRef or (not ownedRef and not readRef))
+end
+
 local function bindPhysicsRoot(part, target)
-    if not part or typeof(sethiddenproperty) ~= "function" then
-        return false
+    if not part then return false end
+    if typeof(sethiddenproperty) ~= "function" then
+        return typeof(gethiddenproperty) ~= "function"
     end
-    local ok = pcall(sethiddenproperty, part, "PhysicsRepRootPart", target)
-    if target == nil then
-        pcall(sethiddenproperty, part, "PhysicsRepRootRef", nil)
-        return ok
-    end
+    local boundPart = flingRuntime.writeReference(part, "PhysicsRepRootPart", target)
     local handleCtor = InstanceHandle
     if handleCtor == nil and type(getgenv) == "function" then
         local okGen, env = pcall(getgenv)
@@ -2722,26 +2764,21 @@ local function bindPhysicsRoot(part, target)
             handleCtor = rawget(env, "InstanceHandle")
         end
     end
+    local boundRef = false
     if handleCtor ~= nil then
-        pcall(function()
-            local ref
+        local madeRef, ref = pcall(function()
             if type(handleCtor) == "table" and type(handleCtor.new) == "function" then
-                ref = handleCtor.new(target)
+                return handleCtor.new(target)
             elseif typeof(handleCtor) == "function" then
-                ref = handleCtor(target)
+                return handleCtor(target)
             end
-            sethiddenproperty(part, "PhysicsRepRootRef", ref)
+            return nil
         end)
-    else
-        pcall(sethiddenproperty, part, "PhysicsRepRootRef", nil)
+        if madeRef and ref ~= nil then
+            boundRef = flingRuntime.writeReference(part, "PhysicsRepRootRef", ref)
+        end
     end
-    return ok
-end
-
-local function releaseFlingPart(part)
-    if part then
-        bindPhysicsRoot(part, nil)
-    end
+    return boundPart or boundRef
 end
 
 local function canFling(player, allowDead)
@@ -2818,86 +2855,93 @@ local function captureFlingState(player)
     return state
 end
 
-local function settleFlingState(state)
-    -- Keep this snapshot tied to the original root across death and respawn.
-    if LocalPlayer.Character ~= state.character or not state.character.Parent
-        or state.character:FindFirstChild("HumanoidRootPart") ~= state.root or not state.root.Parent then
-        return false
-    end
-    for _, part in ipairs(state.parts) do
-        if part.Parent then
-            pcall(function() part.AssemblyLinearVelocity = Vector3.zero end)
-            pcall(function() part.AssemblyAngularVelocity = Vector3.zero end)
-        end
-    end
-    pcall(function() state.root.CFrame = state.home end)
-    return true
+function flingRuntime.ownsState(state)
+    return LocalPlayer.Character == state.character and state.character.Parent
+        and state.character:FindFirstChild("HumanoidRootPart") == state.root and state.root.Parent
 end
 
-local function cleanupFlingState(state)
-    if not state then
-        return
+function flingRuntime.writeProperty(object, key, value)
+    local ok, matched = pcall(function()
+        object[key] = value
+        return object[key] == value
+    end)
+    return ok and matched
+end
+
+function flingRuntime.zeroMotion(state)
+    local settled = true
+    for _, part in ipairs(state.parts) do
+        if part.Parent then
+            local linear = flingRuntime.writeProperty(part, "AssemblyLinearVelocity", Vector3.zero)
+            local angular = flingRuntime.writeProperty(part, "AssemblyAngularVelocity", Vector3.zero)
+            settled = linear and angular and settled
+        end
     end
-    -- Both hidden references must be released even when the driver threw.
-    releaseFlingPart(state.root)
-    for _ = 1, 6 do
-        if not settleFlingState(state) then break end
-        local waited = pcall(function() RunService.Heartbeat:Wait() end)
-        if not waited then break end
-    end
-    settleFlingState(state)
+    return settled
+end
+
+local function settleFlingState(state)
+    -- Keep this snapshot tied to the original root across death and respawn.
+    if not flingRuntime.ownsState(state) then return false end
+    local settled = flingRuntime.zeroMotion(state)
+    local moved, atHome = pcall(function()
+        state.root.CFrame = state.home
+        return (state.root.Position - state.home.Position).Magnitude < 0.05
+    end)
+    return settled and moved and atHome
+end
+
+function flingRuntime.restoreProperties(state)
+    local restored = true
     for part, saved in pairs(state.collisions) do
         if part.Parent then
-            pcall(function() part.CanCollide = saved.canCollide end)
-            pcall(function() part.CollisionGroup = saved.group end)
+            local collision = flingRuntime.writeProperty(part, "CanCollide", saved.canCollide)
+            local group = flingRuntime.writeProperty(part, "CollisionGroup", saved.group)
+            restored = collision and group and restored
         end
     end
     local humanoid = state.humanoid
-    if humanoid then
-        pcall(function() humanoid.PlatformStand = state.platformStand end)
-        pcall(function() humanoid.AutoRotate = state.autoRotate end)
-        pcall(function() humanoid.Sit = state.sit end)
+    if humanoid and humanoid.Parent then
+        local platform = flingRuntime.writeProperty(humanoid, "PlatformStand", state.platformStand)
+        local rotate = flingRuntime.writeProperty(humanoid, "AutoRotate", state.autoRotate)
+        local sit = flingRuntime.writeProperty(humanoid, "Sit", state.sit)
+        restored = platform and rotate and sit and restored
         if humanoid.Health > 0 and not state.platformStand and not state.sit then
             pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end)
         end
     end
-    -- Late replicated impulses must settle before another attempt owns movement.
-    local watchStarted = os.clock()
-    while os.clock() - watchStarted < 1.5 do
-        if LocalPlayer.Character ~= state.character or not state.character.Parent
-            or state.character:FindFirstChild("HumanoidRootPart") ~= state.root or not state.root.Parent then
-            break
-        end
-        local waited = pcall(function() RunService.Heartbeat:Wait() end)
-        if not waited then break end
-        if LocalPlayer.Character ~= state.character
-            or state.character:FindFirstChild("HumanoidRootPart") ~= state.root or not state.root.Parent then
-            break
-        end
-        local linear, angular = state.root.AssemblyLinearVelocity, state.root.AssemblyAngularVelocity
-        if badVector(linear) or badVector(angular) or linear.Magnitude > 200 or angular.Magnitude > 25
-            or (state.root.Position - state.home.Position).Magnitude > 50 then
-            settleFlingState(state)
-        end
-    end
-    releaseFlingPart(state.root)
+    return restored
 end
 
-local function runRepFling(player, allowDead, state, deadline)
-    if not state then
-        return false
+local function cleanupFlingState(state)
+    if not state then return true end
+    -- Retry both clears while the original attempt still owns movement.
+    for _ = 1, 6 do
+        releaseFlingPart(state.root)
+        if not flingRuntime.ownsState(state) then break end
+        settleFlingState(state)
+        local waited = pcall(function() RunService.Heartbeat:Wait() end)
+        if not waited then break end
     end
+    local watchStarted = os.clock()
+    while flingRuntime.ownsState(state) and os.clock() - watchStarted < 1.5 do
+        releaseFlingPart(state.root)
+        settleFlingState(state)
+        local waited = pcall(function() RunService.Heartbeat:Wait() end)
+        if not waited then break end
+    end
+    local released = releaseFlingPart(state.root)
+    local settled = not flingRuntime.ownsState(state) or settleFlingState(state)
+    local restored = flingRuntime.restoreProperties(state)
+    return (released or not state.root.Parent) and settled and restored
+end
+
+function flingRuntime.runRepFling(player, allowDead, state, deadline)
+    if not state then return false end
     local root, humanoid = state.root, state.humanoid
     local targetRoot, targetHumanoid = state.targetRoot, state.targetHumanoid
     if root.Anchored or targetRoot.Anchored or badVector(root.Position) or badVector(targetRoot.Position) then
         return false
-    end
-    releaseFlingPart(root)
-    if humanoid and humanoid.Health > 0 then
-        humanoid.PlatformStand = true
-        humanoid.AutoRotate = false
-        humanoid.Sit = false
-        pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.Physics) end)
     end
     local camera = workspace and workspace.CurrentCamera
     local look = (camera and camera.CFrame and camera.CFrame.LookVector) or Vector3.new(0, 0, -1)
@@ -2905,27 +2949,25 @@ local function runRepFling(player, allowDead, state, deadline)
     if badVector(flat) or flat.Magnitude < 0.05 then
         flat = Vector3.new(0, 0, -1)
     end
-    local thrust = (flat.Unit * 0.45 + Vector3.new(0, 0.55, 0)).Unit * FLING_POWER
+    flat = flat.Unit
+    local thrust = (flat * 0.45 + Vector3.new(0, 0.55, 0)).Unit * FLING_POWER
+    releaseFlingPart(root)
+    if not settleFlingState(state) then return false end
     local started = os.clock()
-    local flip, bindFrame = 1, 0
+    local flip, phase = 1, -flingRuntime.resetFrames
     while os.clock() - started < 4 and (deadline == nil or os.clock() < deadline) do
         RunService.Heartbeat:Wait()
-        if deadline and os.clock() >= deadline then
-            return false
-        end
-        if LocalPlayer.Character ~= state.character or not state.character.Parent or not root.Parent
-            or state.character:FindFirstChild("HumanoidRootPart") ~= root
+        if deadline and os.clock() >= deadline then return false end
+        if not flingRuntime.ownsState(state) or root.Anchored
             or (not allowDead and not (humanoid and humanoid.Health > 0)) then
             return false
         end
         if player.Character ~= state.targetCharacter then
             return state.contacted and targetHumanoid.Health <= 0
         end
-        if targetHumanoid.Health <= 0 then
-            return state.contacted
-        end
+        if targetHumanoid.Health <= 0 then return state.contacted end
         if not targetRoot.Parent or state.targetCharacter:FindFirstChild("HumanoidRootPart") ~= targetRoot
-            or badVector(targetRoot.Position) or badVector(targetRoot.AssemblyLinearVelocity) then
+            or targetRoot.Anchored or badVector(targetRoot.Position) or badVector(targetRoot.AssemblyLinearVelocity) then
             return false
         end
         local now = os.clock()
@@ -2938,51 +2980,76 @@ local function runRepFling(player, allowDead, state, deadline)
                 or (displacement.Magnitude > 25 and unexpectedVelocity.Magnitude > 250) then
                 return true
             end
+            state.targetPosition = targetRoot.Position
+            state.sampledAt = now
         end
         if not state.contacted and not allowDead and (targetRoot.Position.Y < VOID_Y + 150
             or math.abs(targetRoot.Position.Y - state.home.Position.Y) > FLING_MAX_DY
             or targetRoot.AssemblyLinearVelocity.Magnitude > 340) then
             return false
         end
-        for part in pairs(state.collisions) do
-            if part.Parent then
-                part.CanCollide = true
-                part.CollisionGroup = "Default"
+        if phase < 0 then
+            -- Give the released, stationary assembly real frames before rebinding.
+            local released = releaseFlingPart(root)
+            if not settleFlingState(state) then return false end
+            if humanoid and humanoid.Health > 0 then
+                humanoid.PlatformStand = false
+                humanoid.AutoRotate = false
+                humanoid.Sit = false
+                pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end)
             end
-        end
-        bindFrame += 1
-        if typeof(sethiddenproperty) == "function" then
-            local needBind = bindFrame % 30 == 1
+            phase += 1
+            if phase == 0 and not released then return false end
+        elseif phase >= flingRuntime.contactFrames then
+            -- Leave overlap so a stalled contact cannot persist through the attempt.
+            local released, settled = releaseFlingPart(root), flingRuntime.zeroMotion(state)
+            if not released or not settled then return false end
+            root.CFrame = CFrame.new(targetRoot.Position + flat * (6 * flip) + Vector3.new(0, 2, 0))
+            phase += 1
+            if phase >= flingRuntime.contactFrames + flingRuntime.resetFrames then phase = 0 end
+        else
+            local needBind = phase == 0
             if not needBind and typeof(gethiddenproperty) == "function" then
                 local read, bound = pcall(gethiddenproperty, root, "PhysicsRepRootPart")
                 needBind = not read or bound ~= targetRoot
             end
-            if needBind then
-                bindPhysicsRoot(root, targetRoot)
+            if needBind and not bindPhysicsRoot(root, targetRoot) then return false end
+            if phase == 0 then
+                if humanoid and humanoid.Health > 0 then
+                    humanoid.PlatformStand = true
+                    humanoid.AutoRotate = false
+                    humanoid.Sit = false
+                    pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.Physics) end)
+                end
             end
+            for part in pairs(state.collisions) do
+                if part.Parent then
+                    part.CanCollide = true
+                    part.CollisionGroup = "Default"
+                end
+            end
+            if not state.contacted then
+                state.targetVelocity = targetRoot.AssemblyLinearVelocity
+                state.targetPosition = targetRoot.Position
+                state.sampledAt = now
+            end
+            root.CFrame = CFrame.new(targetRoot.Position) * CFrame.Angles(-math.pi / 2, 0, 0)
+            root.AssemblyLinearVelocity = thrust
+            root.AssemblyAngularVelocity = Vector3.new(9e8 * flip, 9e8 * flip, 9e8 * flip)
+            flip = -flip
+            phase += 1
+            state.contacted = true
         end
-        if not state.contacted then
-            state.targetVelocity = targetRoot.AssemblyLinearVelocity
-        end
-        state.targetPosition = targetRoot.Position
-        state.sampledAt = now
-        root.CFrame = CFrame.new(targetRoot.Position) * CFrame.Angles(-math.pi / 2, 0, 0)
-        root.AssemblyLinearVelocity = thrust
-        root.AssemblyAngularVelocity = Vector3.new(9e8 * flip, 9e8 * flip, 9e8 * flip)
-        flip = -flip
-        state.contacted = true
     end
     return false
 end
 
 local function runFling(player, allowDead, state, deadline)
-    return runRepFling(player, allowDead, state, deadline)
+    return flingRuntime.runRepFling(player, allowDead, state, deadline)
 end
 
 flingTarget = function(player, allowDead, deadline)
-    if flingBusy then
-        return false
-    end
+    if flingBusy then return false end
     flingBusy = true
     local state
     local ok, result = pcall(function()
@@ -2990,9 +3057,12 @@ flingTarget = function(player, allowDead, deadline)
             or math.abs(deadline) == math.huge or os.clock() >= deadline) then
             return false
         end
-        if not canFling(player, allowDead) then
-            return false
+        if flingRuntime.pendingState then
+            if not cleanupFlingState(flingRuntime.pendingState) then return false end
+            flingRuntime.pendingState = nil
+            if deadline and os.clock() >= deadline then return false end
         end
+        if not canFling(player, allowDead) then return false end
         farmMoveState.generation += 1
         if currentTween then
             currentTween:Cancel()
@@ -3004,13 +3074,17 @@ flingTarget = function(player, allowDead, deadline)
         DestroyBody()
         state = captureFlingState(player)
         if not state then return false end
+        flingRuntime.pendingState = state
         return runFling(player, allowDead, state, deadline)
     end)
-    local cleaned = pcall(cleanupFlingState, state)
-    if not cleaned and state then
-        releaseFlingPart(state.root)
+    local cleanupOk, cleaned = pcall(cleanupFlingState, state)
+    cleaned = cleanupOk and cleaned == true
+    if not cleanupOk and state then
+        pcall(releaseFlingPart, state.root)
         pcall(settleFlingState, state)
+        pcall(flingRuntime.restoreProperties, state)
     end
+    if cleaned and state and flingRuntime.pendingState == state then flingRuntime.pendingState = nil end
     if ok and result == true and cleaned then
         flingLastAt[player] = os.clock()
     end
@@ -3103,7 +3177,7 @@ Tabs.Target:Module({
         if not enabled then return end
         task.spawn(function()
             repeat task.wait()
-                local success, err = pcall(function()
+                local _success, _err = pcall(function()
                     if flingBusy or safeFarmState.active then return end
                     local character = game.Players.LocalPlayer.Character
                     if not character or not character:FindFirstChild("HumanoidRootPart") then
@@ -3297,7 +3371,7 @@ Tabs.Main:Module({
                                     local generation = farmMoveState.generation
                                     root.CFrame = CFrame.new(originalPosition.X, originalPosition.Y + 100, originalPosition.Z)
 
-                                    wait(.2)
+                                    task.wait(.2)
 
                                     -- A completed fling or respawn invalidates the delayed return too.
                                     if flingBusy or safeFarmState.active or generation ~= farmMoveState.generation
@@ -3417,7 +3491,8 @@ local AUTO_RELOAD_FLAGS = {
     "GunDropCham",
     "CoinTracker",
     "SkinchangerEnabled",
-    "SkinchangerPick",
+    "SkinchangerKnife",
+    "SkinchangerGun",
     "AutoRejoin",
 }
 
@@ -3791,9 +3866,9 @@ local KillAuraModule = Tabs.Roles:Module({
         task.spawn(function()
             repeat
                 task.wait()
-                local success, result = pcall(function() 
+                local _success, _result = pcall(function()
                     local Knife = LocalPlayer.Backpack:FindFirstChild("Knife") or LocalPlayer.Character:FindFirstChild("Knife")
-                    local humanoid = LocalPlayer.Character:FindFirstChild("Humanoid")
+                    local _humanoid = LocalPlayer.Character:FindFirstChild("Humanoid")
 
                     for _, v in ipairs(game.Players:GetPlayers()) do
                         if v ~= LocalPlayer and v.Character and Knife and IsAlive(v, roles) then
@@ -3829,8 +3904,8 @@ KillAuraModule:Slider({
 })
 
 function KillAll()
-    local success, result = pcall(function()
-        local knife = LocalPlayer.Backpack:FindFirstChild("Knife") or LocalPlayer.Character:FindFirstChild("Knife")
+    local _success, _result = pcall(function()
+        local _knife = LocalPlayer.Backpack:FindFirstChild("Knife") or LocalPlayer.Character:FindFirstChild("Knife")
         Equip("Knife")
 
         for _, player in ipairs(game.Players:GetPlayers()) do
@@ -3935,7 +4010,7 @@ Tabs.Roles:Module({
         if not enabled then return end
         task.spawn(function()
             repeat task.wait()
-                local success, result = pcall(function()
+                local _success, _result = pcall(function()
                     if Murderer and Sheriff and Sheriff == LocalPlayer.Name then
                         local murderer = game.Players:FindFirstChild(Murderer)
 
@@ -3993,7 +4068,7 @@ WebhookSection:Toggle({
     end,
 })
 
-local WebhookTime = WebhookSection:Input({
+WebhookSection:Input({
     Title = "Minutes To Send Webhook",
     Flag = "WebhookTime",
     Placeholder = "minutes",
@@ -4056,7 +4131,7 @@ Tabs.Tracker:Module({
                     local chromaValue = itemInfo.Chroma and true or false
                     local imageUrl = getThumbnailUrl(itemInfo.Image)
 
-                    local success, err = pcall(function()
+                    local _success, _err = pcall(function()
                         local requestMethod = (syn and syn.request) or (http and http.request) or http_request or (fluxus and fluxus.request) or request
 
                         requestMethod({
@@ -4159,7 +4234,7 @@ local StealthSection = Tabs.Player:Section({
 })
 
 local invis_on = false
-local Invisible = StealthSection:Keybind({
+StealthSection:Keybind({
     Title = "Invisible [FE]",
     Description = "Toggles the invisible chair on each key press.",
     Flag = "Invis",
@@ -4175,9 +4250,9 @@ local Invisible = StealthSection:Keybind({
                 return
             end
             local savedpos = root.CFrame
-            wait(0)
+            task.wait(0)
             character:MoveTo(Vector3.new(-25, 6000, 100))
-            wait(0.35)
+            task.wait(0.35)
             local Seat = Instance.new('Seat', game.Workspace)
             Seat.Anchored = false
             Seat.CanCollide = false
@@ -4187,7 +4262,7 @@ local Invisible = StealthSection:Keybind({
             local Weld = Instance.new("Weld", Seat)
             Weld.Part0 = Seat
             Weld.Part1 = root
-            wait()
+            task.wait()
             Seat.CFrame = savedpos
             OasisUI:Notify({ Title = "Notification", Content = "Invis enabled", Type = "Success", Duration = 5 })
         else
@@ -4214,6 +4289,7 @@ local characterAddedConnection = game.Players.LocalPlayer.CharacterAdded:Connect
     end
 end)
 
+local antifling
 Tabs.Player:Module({
     Title = "Anti Fling",
     Description = "Stops other players from flinging your character.",
@@ -4310,7 +4386,6 @@ end)
 
 local CoinCollected = Services.ReplicatedStorage:FindFirstChild("Remotes"):FindFirstChild("Gameplay"):FindFirstChild("CoinCollected")
 
-local INTERVAL = Options.WebhookTimeInSeconds or 60
 local coinsEarned = {}
 local lastBagCounts = {}
 
@@ -4336,7 +4411,7 @@ local function sendWebhook(CoinsCollected, BagName)
     local OSTime = os.time()
     local Time = os.date("!*t", OSTime)
 
-    local success, err = pcall(function()
+    pcall(function()
         local requestMethod = syn and syn.request or http and http.request or http_request or (fluxus and fluxus.request) or request
         local intervalSeconds = Options.WebhookTimeInSeconds or 60
         local intervalMinutes = intervalSeconds / 60
@@ -4372,8 +4447,8 @@ local function sendWebhook(CoinsCollected, BagName)
     end)
 end
 
-spawn(function()
-    while wait() do
+task.spawn(function()
+    while task.wait() do
         if shared.VertexLoaded ~= true then 
             return
         end
@@ -4438,6 +4513,7 @@ end)()
 -- BEGIN SKINCHANGER
 -- Client-only visual skinchanger. Real inventory, equipped items and trades stay untouched.
 do
+(function()
     local InsertService = game:GetService("InsertService")
     local CollectionService = Services.CollectionService
     local SKIN_DB_BASE64 = [==[8Bl7IlRyb3BpY2FsX0tfMjAyNSI6eyJ0IjoiS25pZmUiLCJyIjoiUmFyCwBFbm0iOi8AQCIsImQsAIBjIjoiUGFydCAABDcAsERpc3BsYXkiLCJwIwDxBENv
@@ -4968,7 +5044,7 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
         SKIN_DB_BASE64 = nil
     end
 
-    local function assetIdOf(value)
+    local function assetIdOf(value: unknown)
         if type(value) == "number" then
             return tostring(math.floor(value))
         end
@@ -5016,21 +5092,25 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
             return okItem and item or nil
         end
         if kind == "CS" then
-            local points = {}
-            for index = 2, #value do
-                local point = value[index]
-                table.insert(points, ColorSequenceKeypoint.new(point[1], Color3.new(point[2], point[3], point[4])))
-            end
-            local ok, sequence = pcall(ColorSequence.new, points)
+            local ok, sequence = pcall(function()
+                local points: {ColorSequenceKeypoint} = {}
+                for index = 2, #value do
+                    local point = value[index]
+                    table.insert(points, ColorSequenceKeypoint.new(point[1], Color3.new(point[2], point[3], point[4])))
+                end
+                return ColorSequence.new(points)
+            end)
             return ok and sequence or nil
         end
         if kind == "NS" then
-            local points = {}
-            for index = 2, #value do
-                local point = value[index]
-                table.insert(points, NumberSequenceKeypoint.new(point[1], point[2], point[3] or 0))
-            end
-            local ok, sequence = pcall(NumberSequence.new, points)
+            local ok, sequence = pcall(function()
+                local points: {NumberSequenceKeypoint} = {}
+                for index = 2, #value do
+                    local point = value[index]
+                    table.insert(points, NumberSequenceKeypoint.new(point[1], point[2], point[3] or 0))
+                end
+                return NumberSequence.new(points)
+            end)
             return ok and sequence or nil
         end
         return nil
@@ -5227,12 +5307,27 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
 
     local RARITY_RANK = { Ancient = 1, Unique = 2, Godly = 3, Classic = 4, Legendary = 5, Rare = 6 }
     local KIND_RANK = { Knife = 1, Gun = 2 }
-    local VALID_KIND = { All = true, Knife = true, Gun = true }
-    local VALID_RARITY = {
-        Any = true, Chroma = true, Ancient = true, Godly = true,
-        Legendary = true, Unique = true, Classic = true, Rare = true,
-    }
-    local RARITY_VALUES = { "Any", "Chroma", "Ancient", "Godly", "Legendary", "Unique", "Classic", "Rare" }
+
+    local function skinImageContent(value: unknown)
+        if type(value) == "number" then
+            if value ~= value or value <= 0 or value == math.huge then return "" end
+            return "rbxassetid://" .. string.format("%.0f", value)
+        end
+        if type(value) ~= "string" then return "" end
+        value = value:match("^%s*(.-)%s*$")
+        if value:match("^%d+$") then
+            return tonumber(value) > 0 and ("rbxassetid://" .. value) or ""
+        end
+        if value:match("^rbxassetid://%d+$") or value:match("^rbxthumb://")
+            or value:match("^rbxasset://") then
+            return value
+        end
+        local asset = value:match("[?&][Aa]sset[Ii]d=(%d+)") or value:match("[?&]id=(%d+)")
+        if asset and value:match("^https?://") then
+            return "rbxthumb://type=Asset&id=" .. asset .. "&w=150&h=150"
+        end
+        return ""
+    end
 
     local function classifyKind(text)
         local lower = tostring(text or ""):lower()
@@ -5278,6 +5373,7 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
                     name = entry.nm,
                     rarity = entry.r or "Unknown",
                     chroma = entry.ch == true,
+                    image = skinImageContent(entry.img),
                     model = entry,
                     source = "embedded",
                 }
@@ -5294,13 +5390,28 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
                     local name = tostring(meta.ItemName or meta.Name or key)
                     local kind = declared or classifyKind(key .. " " .. name)
                     local marker = kind and (kind .. "|" .. name:lower()) or nil
-                    if kind and marker and not byKey[key] and not seen[marker] then
+                    local image = skinImageContent(meta.Image)
+                    if image == "" then image = skinImageContent(meta.ImageId) end
+                    if image == "" then image = skinImageContent(meta.ItemImage) end
+                    if image == "" then image = skinImageContent(meta.Icon) end
+                    local existing = byKey[key]
+                    if not existing and marker and seen[marker] then
+                        for _, item in ipairs(catalog) do
+                            if item.kind == kind and item.name:lower() == name:lower() then
+                                existing = item
+                                break
+                            end
+                        end
+                    end
+                    if existing and existing.image == "" then existing.image = image end
+                    if kind and marker and not existing and not seen[marker] then
                         local item = {
                             key = key,
                             kind = kind,
                             name = name,
                             rarity = meta.Rarity or "Unknown",
                             chroma = meta.Chroma == true,
+                            image = image,
                             model = nil,
                             source = "live",
                         }
@@ -5346,16 +5457,16 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
         entries = {},
         displays = {},
         displayTokens = { Knife = 0, Gun = 0 },
+        selectionTokens = { Knife = 0, Gun = 0 },
         details = {},
         busy = {},
         enabled = false,
-        kind = "All",
+        kind = "Knife",
         rarity = "Any",
         query = "",
         suppressPick = false,
         lastPick = nil,
     }
-    local skinPick, statusLabel
 
     local function disconnectEntry(entry)
         for _, connection in ipairs(entry.connections) do
@@ -5436,7 +5547,7 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
                 end)
             end
         end
-        entry.backpackIcons = nil
+        table.clear(entry.backpackIcons)
     end
 
     local function getCharacterAnimator()
@@ -5478,11 +5589,12 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
         return nil
     end
 
-    function engine:FilteredCatalog()
+    function engine:FilteredCatalog(kind, search)
         local result = {}
-        local query = tostring(self.query or ""):lower():match("^%s*(.-)%s*$")
+        kind = kind or self.kind
+        local query = tostring((search == nil and self.query or search) or ""):lower():match("^%s*(.-)%s*$")
         for _, item in ipairs(self.catalog) do
-            if self.kind ~= "All" and item.kind ~= self.kind then
+            if kind ~= "All" and item.kind ~= kind then
                 continue
             end
             if self.rarity ~= "Any" then
@@ -5493,7 +5605,7 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
                 end
             end
             if query ~= "" then
-                local haystack = (item.name .. " " .. item.key .. " " .. item.kind .. " " .. tostring(item.rarity)):lower()
+                local haystack = item.name:lower()
                 if not haystack:find(query, 1, true) then
                     continue
                 end
@@ -5504,85 +5616,11 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
     end
 
     function engine:UpdateStatus()
-        if not statusLabel then
-            return
-        end
-        local total = #self.catalog
-        local filtered = #self:FilteredCatalog()
-        local parts = { "Catalog: " .. total .. " skins" }
-        if filtered ~= total then
-            parts[#parts + 1] = "Filter: " .. filtered
-        end
-        local character = LocalPlayer.Character
-        for _, kind in ipairs({ "Knife", "Gun" }) do
-            local key = self.selected[kind]
-            local item = key and self.byKey[key]
-            if not item then
-                parts[#parts + 1] = kind .. ": default"
-            else
-                local held, applied, displayApplied, displayPresent = false, false, false, false
-                if character then
-                    for _, tool in ipairs(character:GetChildren()) do
-                        if tool:IsA("Tool") and self:toolKind(tool) == kind then
-                            held = true
-                            local entry = self.entries[tool]
-                            if entry and entry.skinKey == key and entry.visual and entry.visual.Parent then
-                                applied = true
-                            end
-                        end
-                    end
-                    local reference = character:FindFirstChild("DisplayRef" .. kind)
-                    local display = reference and reference.Value
-                    if display and display.Parent then
-                        displayPresent = true
-                        local displayEntry = self.displays[kind]
-                        if displayEntry and displayEntry.skinKey == key
-                            and displayEntry.visual and displayEntry.visual.Parent then
-                            displayApplied = true
-                        end
-                    end
-                end
-                local suffix
-                if not self.enabled then
-                    suffix = "off"
-                elseif applied or displayApplied then
-                    suffix = "applied"
-                elseif not item.model then
-                    suffix = "no model"
-                elseif held or displayPresent then
-                    suffix = "pending"
-                else
-                    suffix = "equip " .. kind
-                end
-                parts[#parts + 1] = kind .. ": " .. item.name .. " (" .. suffix .. ")"
-            end
-        end
-        statusLabel:SetContent(table.concat(parts, " | "))
+        if self.gallery then self.gallery:UpdateSelection() end
     end
 
     function engine:RefreshPick()
-        if not skinPick then
-            return
-        end
-        local values, available = {}, {}
-        for _, item in ipairs(self:FilteredCatalog()) do
-            available[item.key] = true
-            values[#values + 1] = {
-                Title = item.name .. "  [" .. tostring(item.rarity) .. " - " .. item.kind .. "]",
-                Value = item.key,
-            }
-        end
-        self.suppressPick = true
-        skinPick:Refresh(values, true)
-        local selectedKey = self.lastPick
-        if self.kind == "Knife" or self.kind == "Gun" then
-            selectedKey = self.selected[self.kind] or selectedKey
-        end
-        if not (selectedKey and available[selectedKey]) then
-            selectedKey = nil
-        end
-        skinPick:Set(selectedKey, true)
-        self.suppressPick = false
+        if self.gallery then self.gallery:Refresh() end
         self:UpdateStatus()
     end
 
@@ -5592,7 +5630,6 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
             return
         end
         self.entries[tool] = nil
-        restoreBackpack(entry)
         disconnectEntry(entry)
         self:RestoreOriginalHold(entry, tool)
         self:UpdateStatus()
@@ -5851,6 +5888,7 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
         local entry = {
             tool = tool, kind = kind, skinKey = key, restore = {},
             connections = {},
+            backpackIcons = {},
         }
         self.details[tool] = entry
         if img then
@@ -5873,9 +5911,6 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
                     local label = container and container:FindFirstChild("NameLabel")
                     if icon and label and icon.Image == oldTexture
                         and (oldTexture ~= "" or label.Text == tool.Name) then
-                        if not entry.backpackIcons then
-                            entry.backpackIcons = {}
-                        end
                         if not entry.backpackIcons[icon] then
                             entry.backpackIcons[icon] = {
                                 label = label, image = icon.Image, text = label.Text,
@@ -6130,6 +6165,9 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
     function engine:SetEnabled(enabled)
         self.enabled = enabled == true
         if not self.enabled then
+            for _, kind in ipairs({ "Knife", "Gun" }) do
+                self.selectionTokens[kind] = (self.selectionTokens[kind] or 0) + 1
+            end
             self:ClearAll()
         else
             self:ApplyHeld(false)
@@ -6138,16 +6176,62 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
         self:UpdateStatus()
     end
 
-    function engine:ClearSelection()
-        self.selected.Knife, self.selected.Gun = nil, nil
-        self.lastPick = nil
-        self:ClearAll()
-        if skinPick then
-            self.suppressPick = true
-            skinPick:Set(nil, true)
-            self.suppressPick = false
+    function engine:DefaultImage(kind)
+        local containers = {}
+        if LocalPlayer.Character then containers[#containers + 1] = LocalPlayer.Character end
+        local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+        if backpack then containers[#containers + 1] = backpack end
+        for _, container in ipairs(containers) do
+            for _, tool in ipairs(container:GetChildren()) do
+                if self:toolKind(tool) == kind then
+                    local detail = self.details[tool]
+                    if detail then
+                        for _, saved in ipairs(detail.restore) do
+                            if saved[1] == tool and saved[2] == "TextureId" and not saved[4] then
+                                local image = skinImageContent(saved[3])
+                                if image ~= "" then return image end
+                            end
+                        end
+                        for _, saved in ipairs(detail.restore) do
+                            if saved[1] == tool and saved[2] == "Image" and saved[4] then
+                                local image = skinImageContent(saved[3])
+                                if image ~= "" then return image end
+                            end
+                        end
+                    else
+                        local image = skinImageContent(tool.TextureId)
+                        if image == "" then image = skinImageContent(tool:GetAttribute("Image")) end
+                        if image ~= "" then return image end
+                    end
+                end
+            end
         end
+        return ""
+    end
+
+    function engine:ClearKind(kind)
+        if kind ~= "Knife" and kind ~= "Gun" then return end
+        self.selected[kind] = nil
+        self.selectionTokens[kind] = (self.selectionTokens[kind] or 0) + 1
+        local previous = self.lastPick and self.byKey[self.lastPick]
+        if previous and previous.kind == kind then self.lastPick = nil end
+        self:ClearDisplay(kind)
+        local tools, details = {}, {}
+        for tool, entry in pairs(self.entries) do
+            if entry.kind == kind then tools[#tools + 1] = tool end
+        end
+        for tool, entry in pairs(self.details) do
+            if entry.kind == kind then details[#details + 1] = tool end
+        end
+        for _, tool in ipairs(tools) do self:ClearTool(tool) end
+        for _, tool in ipairs(details) do self:ClearDetail(tool) end
         self:UpdateStatus()
+    end
+
+    function engine:ClearSelection()
+        self:ClearKind("Knife")
+        self:ClearKind("Gun")
+        self.lastPick = nil
         self:Notify("Visual skins restored to default.")
     end
 
@@ -6161,6 +6245,9 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
         end
         local kind = item.kind
         local previous = self.selected[kind]
+        if previous ~= key then
+            self.selectionTokens[kind] = (self.selectionTokens[kind] or 0) + 1
+        end
         self.selected[kind] = key
         self.lastPick = key
         if previous and previous ~= key then
@@ -6207,7 +6294,7 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
         for _, kind in ipairs({ "Knife", "Gun" }) do
             local key = self.selected[kind]
             if key and not byKey[key] then
-                self.selected[kind] = nil
+                self:ClearKind(kind)
             end
         end
         if self.lastPick and not byKey[self.lastPick] then
@@ -6259,10 +6346,13 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
         if existing and existing.skinKey == key and existing.visual and existing.visual.Parent then
             return
         end
-        if self.busy[tool] == key then
+        local selectionToken = self.selectionTokens[kind] or 0
+        local pending = self.busy[tool]
+        if pending and pending.skinKey == key and pending.token == selectionToken then
             return
         end
-        self.busy[tool] = key
+        local requestToken = { skinKey = key, token = selectionToken }
+        self.busy[tool] = requestToken
         if existing then
             self:ClearTool(tool)
         end
@@ -6275,7 +6365,7 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
                 handle = tool:FindFirstChild("Handle")
             end
             local function clearBusy()
-                if self.busy[tool] == key then
+                if self.busy[tool] == requestToken then
                     self.busy[tool] = nil
                 end
             end
@@ -6284,7 +6374,7 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
                 self:UpdateStatus()
                 return
             end
-            if not self.enabled or self.selected[kind] ~= key
+            if not self.enabled or self.selected[kind] ~= key or self.selectionTokens[kind] ~= selectionToken
                 or LocalPlayer.Character ~= character or tool.Parent ~= character then
                 clearBusy()
                 return
@@ -6330,7 +6420,7 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
                 end
                 return
             end
-            if not self.enabled or self.selected[kind] ~= key
+            if not self.enabled or self.selected[kind] ~= key or self.selectionTokens[kind] ~= selectionToken
                 or LocalPlayer.Character ~= character or tool.Parent ~= character or not handle.Parent then
                 pcall(function()
                     visual:Destroy()
@@ -6566,126 +6656,349 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
         end)
     end
 
-    local SkinSection = Tabs.Skinchanger:Section({
-        Title = "Visual Skins",
-        Description = "Client-side preview of knife and gun skins on your held weapon and body display.",
-        Icon = "paintbrush",
-    })
-
-    SkinSection:Toggle({
-        Title = "Enable Visual Skinchanger",
-        Description = "Only changes what you see on your weapon and its body display. Inventory and server data stay untouched.",
-        Icon = "paintbrush",
-        Flag = "SkinchangerEnabled",
-        Default = false,
-        Callback = function(enabled)
-            engine:SetEnabled(enabled)
-        end,
-    })
-
-    SkinSection:Dropdown({
-        Title = "Weapon Type",
-        Description = "Limit the skin list to knives, guns, or show everything.",
-        Flag = "SkinchangerKind",
-        Values = {
-            { Title = "All Weapons", Value = "All" },
-            { Title = "Knives", Value = "Knife" },
-            { Title = "Guns", Value = "Gun" },
-        },
-        Multi = false,
-        Default = "All",
-        Callback = function(value)
-            engine.kind = VALID_KIND[value] and value or "All"
-            engine:RefreshPick()
-        end,
-    })
-
-    SkinSection:Dropdown({
-        Title = "Rarity",
-        Description = "Filter by rarity or show chroma variants only.",
-        Flag = "SkinchangerRarity",
-        Values = RARITY_VALUES,
-        Multi = false,
-        Default = "Any",
-        Callback = function(value)
-            engine.rarity = VALID_RARITY[value] and value or "Any"
-            engine:RefreshPick()
-        end,
-    })
-
-    SkinSection:Input({
-        Title = "Search",
-        Description = "Filter skins by name, key, type, or rarity.",
-        Icon = "search",
-        Flag = "SkinchangerSearch",
-        Placeholder = "Skin name or key",
-        Default = "",
-        Finished = false,
-        Callback = function(value)
-            engine.query = tostring(value or "")
-            engine:RefreshPick()
-        end,
-    })
-
-    skinPick = SkinSection:Dropdown({
-        Title = "Skin",
-        Description = "Pick any catalog skin; it is previewed on the matching weapon and your body display.",
-        Flag = "SkinchangerPick",
-        Values = {},
-        Multi = false,
-        Search = true,
-        AllowNone = true,
-        Placeholder = "Select a skin",
-        Callback = function(value)
-            if engine.suppressPick then
-                return
+    local function skinGalleryItems(controller, kind, query)
+        local standard = { key = false, kind = kind, name = "Standard " .. kind, rarity = "Default", image = "" }
+        if controller.DefaultImage then standard.image = controller:DefaultImage(kind) end
+        local function isDefault(item)
+            local key = item.key:lower():gsub("[%s_%-]", "")
+            local name = item.name:lower():gsub("[%s_%-]", "")
+            local suffix = kind:lower()
+            return key == suffix or key == "default" .. suffix or key == "standard" .. suffix
+                or name == "default" or name == "default" .. suffix or name == "standard" .. suffix
+        end
+        for _, item in ipairs(controller.catalog) do
+            if item.kind == kind and isDefault(item) and standard.image == "" then
+                standard.image = skinImageContent(item.image)
             end
-            if value == nil then
-                engine:ClearSelection()
-            else
-                engine:Select(value)
+        end
+        local result = { standard }
+        for _, item in ipairs(controller:FilteredCatalog(kind, query)) do
+            if not isDefault(item) then result[#result + 1] = item end
+        end
+        return result
+    end
+
+    local function skinGalleryWindow(count, width, height, offset)
+        local gap = 10
+        width = math.max(1, width - 12)
+        height = math.max(1, height)
+        local columns = math.clamp(math.floor((width + gap) / 134), 1, 6)
+        local cellWidth = math.floor((width - gap * (columns - 1)) / columns)
+        local cellHeight = math.floor(cellWidth * 0.82) + 58
+        local stride = cellHeight + gap
+        local rows = math.ceil(count / columns)
+        local canvas = math.max(0, rows * stride - gap) + 4
+        offset = math.clamp(offset, 0, math.max(0, canvas - height))
+        local firstRow = math.max(0, math.floor(offset / stride) - 1)
+        local lastRow = math.min(rows - 1, math.floor((offset + height) / stride) + 1)
+        return {
+            columns = columns, width = cellWidth, height = cellHeight, stride = stride,
+            first = firstRow * columns + 1, last = math.min(count, (lastRow + 1) * columns),
+            canvas = canvas, offset = offset, gap = gap,
+        }
+    end
+
+    local function createSkinGallery(controller)
+        local Util, Theme = OasisUI.Util, OasisUI.Theme
+        local gallery = { views = {}, alive = true }
+        local rarityColors = {
+            Ancient = Color3.fromRGB(184, 122, 255), Unique = Color3.fromRGB(255, 193, 88),
+            Godly = Color3.fromRGB(255, 115, 165), Legendary = Color3.fromRGB(125, 153, 255),
+            Rare = Color3.fromRGB(102, 202, 251), Uncommon = Color3.fromRGB(112, 214, 159),
+        }
+        local function track(connection)
+            return Window.Maid:Give(connection)
+        end
+        local function touchConfig()
+            Window.Config:Touch()
+        end
+        local function makeCard(view)
+            local card = { selected = false, hovered = false }
+            card.button = Util.New("ImageButton", {
+                Name = "WeaponCard", Image = "", ClipsDescendants = true,
+                Theme = {
+                    BackgroundColor3 = function(t)
+                        if card.selected then return t.Surface:Lerp(t.Accent, 0.16) end
+                        return card.hovered and t.SurfaceHover or t.Surface
+                    end,
+                    BackgroundTransparency = "SurfaceTransparency",
+                },
+                Parent = view.scroll,
+            })
+            Util.Corner("ElementRadius", card.button)
+            card.stroke = Util.New("UIStroke", {
+                ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+                Theme = {
+                    Color = function(t) return card.selected and t.Accent or t.Stroke end,
+                    Transparency = function(t) return card.selected and 0.1 or t.StrokeTransparency end,
+                    Thickness = function() return card.selected and 2 or 1 end,
+                }, Parent = card.button,
+            })
+            card.image = Util.New("ImageLabel", {
+                Name = "WeaponImage", ScaleType = Enum.ScaleType.Fit,
+                Position = UDim2.fromOffset(14, 14), Size = UDim2.new(1, -28, 1, -72),
+                ImageColor3 = Color3.new(1, 1, 1), Parent = card.button,
+            })
+            card.fallback = Util.Icon(view.kind == "Knife" and "swords" or "crosshair", {
+                AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, -24),
+                Size = UDim2.fromOffset(46, 46), Theme = { ImageColor3 = "TextMuted" },
+                Parent = card.button,
+            })
+            card.name = Util.Label({
+                Name = "WeaponName", Text = "", TextSize = 13, Weight = Enum.FontWeight.SemiBold,
+                TextTruncate = Enum.TextTruncate.AtEnd, TextXAlignment = Enum.TextXAlignment.Left,
+                Position = UDim2.new(0, 12, 1, -51), Size = UDim2.new(1, -24, 0, 20),
+                Parent = card.button,
+            })
+            card.rarity = Util.Label({
+                Text = "", TextSize = 11, Color = "TextDim", TextXAlignment = Enum.TextXAlignment.Left,
+                Position = UDim2.new(0, 12, 1, -29), Size = UDim2.new(1, -24, 0, 17), Parent = card.button,
+            })
+            card.mark = Util.Label({
+                Text = "ACTIVE", TextSize = 9, Weight = Enum.FontWeight.Bold, Color = "Accent",
+                TextXAlignment = Enum.TextXAlignment.Right,
+                Position = UDim2.fromOffset(10, 7), Size = UDim2.new(1, -20, 0, 15), Parent = card.button,
+            })
+            card.strip = Util.New("Frame", {
+                BorderSizePixel = 0, BackgroundTransparency = 0.25,
+                Position = UDim2.new(0, 0, 1, -3), Size = UDim2.new(1, 0, 0, 3),
+                Theme = { BackgroundColor3 = function(t) return card.color or t.Stroke end },
+                Parent = card.button,
+            })
+            function card:Paint()
+                local item = self.item
+                if item and item.key == false then
+                    local image = skinImageContent(item.image)
+                    self.image.Image = image
+                    self.image.Visible = image ~= ""
+                    self.fallback.Visible = image == ""
+                end
+                self.selected = item ~= nil and ((item.key == false and
+                    (not controller.enabled or not controller.selected[view.kind]))
+                    or (item.key ~= false and controller.enabled and controller.selected[view.kind] == item.key))
+                self.mark.Visible = self.selected
+                self.mark.Text = item and item.key == false and "DEFAULT" or "ACTIVE"
+                Theme.Refresh(self.button)
+                Theme.Refresh(self.stroke)
+                Theme.Refresh(self.strip)
             end
-        end,
-    })
-
-    statusLabel = SkinSection:Paragraph({
-        Title = "Status",
-        Content = "Catalog: 0 skins",
-    })
-
-    SkinSection:Button({
-        Title = "Apply To Character",
-        Description = "Re-apply the selected visuals to your held weapon and body display.",
-        Icon = "paintbrush",
-        Style = "Primary",
-        Callback = function()
-            if not engine.enabled then
-                engine:Notify("Enable the visual skinchanger first.")
-                return
+            track(card.button.MouseEnter:Connect(function()
+                card.hovered = true
+                card:Paint()
+                if card.item then view.preview.Text = card.item.name end
+            end))
+            track(card.button.MouseLeave:Connect(function()
+                card.hovered = false
+                card:Paint()
+                gallery:UpdateSelection()
+            end))
+            track(card.button.Activated:Connect(function()
+                local item = card.item
+                if not gallery.alive or not item then return end
+                if item.source == "live" and not item.model then
+                    controller:Notify("No visual model is available for " .. item.name .. ".")
+                    return
+                end
+                if item.key == false then
+                    controller:ClearKind(view.kind)
+                else
+                    controller:Select(item.key)
+                    if not controller.enabled then controller:SetEnabled(true) end
+                end
+                touchConfig()
+            end))
+            return card
+        end
+        function gallery:Render(view)
+            if not self.alive then return end
+            local scale = math.max(Window:GetScale(), 0.01)
+            local width = view.scroll.AbsoluteSize.X / scale
+            local height = view.scroll.AbsoluteSize.Y / scale
+            if width <= 1 or height <= 1 then return end
+            local layout = skinGalleryWindow(#view.items, width, height, view.scroll.CanvasPosition.Y)
+            view.scroll.CanvasSize = UDim2.fromOffset(0, layout.canvas)
+            if math.abs(view.scroll.CanvasPosition.Y - layout.offset) > 0.5 then
+                view.scroll.CanvasPosition = Vector2.new(0, layout.offset)
             end
-            engine:ApplyHeld(true)
-        end,
-    })
+            local used = 0
+            for index = layout.first, layout.last do
+                used += 1
+                local card = view.pool[used]
+                if not card then
+                    card = makeCard(view)
+                    view.pool[used] = card
+                end
+                local item = view.items[index]
+                local changed = card.item ~= item
+                card.item = item
+                card.color = item.chroma and Color3.fromRGB(230, 144, 255) or rarityColors[item.rarity]
+                card.button.Name = item.key or ("Standard" .. view.kind)
+                card.button.LayoutOrder = index
+                card.button.Position = UDim2.fromOffset(
+                    ((index - 1) % layout.columns) * (layout.width + layout.gap) + 2,
+                    math.floor((index - 1) / layout.columns) * layout.stride + 2)
+                card.button.Size = UDim2.fromOffset(layout.width - 4, layout.height - 4)
+                card.button.Visible = true
+                card.name.Text = item.name
+                card.rarity.Text = item.key == false and "Original appearance" or
+                    ((item.source == "live" and not item.model) and "Preview unavailable" or
+                    ((item.chroma and "Chroma / " or "") .. tostring(item.rarity)))
+                local image = skinImageContent(item.image)
+                if card.image.Image ~= image then card.image.Image = image end
+                card.image.Visible = image ~= ""
+                card.fallback.Visible = image == ""
+                if changed then card.hovered = false end
+                card:Paint()
+            end
+            for index = used + 1, #view.pool do
+                local card = view.pool[index]
+                card.item = nil
+                card.hovered = false
+                card.button.Visible = false
+                card.image.Image = ""
+            end
+        end
+        function gallery:UpdateSelection()
+            if not self.alive then return end
+            for _, view in pairs(self.views) do
+                if view.items[1] and controller.DefaultImage then
+                    local image = controller:DefaultImage(view.kind)
+                    if image ~= "" then view.items[1].image = image end
+                end
+                local selected = controller.enabled and controller.selected[view.kind]
+                local item = selected and controller.byKey[selected]
+                view.preview.Text = item and ("Selected  /  " .. item.name) or ("Standard " .. view.kind .. "  /  Original appearance")
+                for _, card in ipairs(view.pool) do
+                    if card.item then card:Paint() end
+                end
+            end
+        end
+        function gallery:Refresh()
+            if not self.alive then return end
+            for _, view in pairs(self.views) do
+                view.items = skinGalleryItems(controller, view.kind, view.search.Text)
+                local count = #view.items - 1
+                view.count.Text = count .. (count == 1 and " SKIN" or " SKINS")
+                view.scroll.CanvasPosition = Vector2.zero
+                self:Render(view)
+            end
+            self:UpdateSelection()
+        end
+        for _, kind in ipairs({ "Knife", "Gun" }) do
+            local sub = Tabs.Skinchanger:SubTab({ Title = kind, Id = kind, Columns = 1, Draggable = false, Empty = "" })
+            for _, column in ipairs(sub.Page.Columns) do column.Visible = false end
+            sub.Page.EmptyLabel.Visible = false
+            sub.Page.EmptyIcon.Visible = false
+            local root = Util.New("Frame", {
+                Name = kind .. "Gallery", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1),
+                Parent = sub.Page.Frame,
+            })
+            local view = { kind = kind, root = root, pool = {}, items = {} }
+            gallery.views[kind] = view
+            Util.Label({
+                Text = kind .. " skins", TextSize = 18, Weight = Enum.FontWeight.Bold,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                Position = UDim2.fromOffset(2, 0), Size = UDim2.new(0.65, 0, 0, 28), Parent = root,
+            })
+            view.count = Util.Label({
+                Text = "", TextSize = 10, Weight = Enum.FontWeight.Bold, Color = "TextMuted",
+                TextXAlignment = Enum.TextXAlignment.Right,
+                Position = UDim2.new(0.65, 0, 0, 0), Size = UDim2.new(0.35, -4, 0, 28), Parent = root,
+            })
+            local searchFrame = Util.New("Frame", {
+                Name = "Search", Position = UDim2.fromOffset(2, 36), Size = UDim2.new(1, -6, 0, 40),
+                Theme = { BackgroundColor3 = "Surface", BackgroundTransparency = "SurfaceTransparency" }, Parent = root,
+            })
+            Util.Corner("ElementRadius", searchFrame)
+            Util.Stroke(searchFrame)
+            Util.Icon("search", {
+                Position = UDim2.fromOffset(12, 12), Size = UDim2.fromOffset(16, 16),
+                Theme = { ImageColor3 = "TextMuted" }, Parent = searchFrame,
+            })
+            view.search = Util.New("TextBox", {
+                Name = "NameSearch", Text = "", PlaceholderText = "Search " .. kind:lower() .. " by name...",
+                TextSize = 13, TextTruncate = Enum.TextTruncate.AtEnd,
+                Position = UDim2.fromOffset(40, 0), Size = UDim2.new(1, -78, 1, 0),
+                Theme = { TextColor3 = "Text", PlaceholderColor3 = "TextMuted", FontFace = Theme.Font() },
+                Parent = searchFrame,
+            })
+            local clear = Util.New("TextButton", {
+                Text = "×", TextSize = 22, BackgroundTransparency = 1,
+                Position = UDim2.new(1, -38, 0, 0), Size = UDim2.fromOffset(38, 40),
+                Theme = { TextColor3 = "TextDim", FontFace = Theme.Font() }, Parent = searchFrame,
+            })
+            Util.Label({
+                Text = "Click a weapon to apply its local preview.", TextSize = 11, Color = "TextMuted",
+                TextXAlignment = Enum.TextXAlignment.Left,
+                Position = UDim2.fromOffset(4, 82), Size = UDim2.new(1, -8, 0, 16), Parent = root,
+            })
+            view.scroll = Util.New("ScrollingFrame", {
+                Name = "WeaponGrid", BackgroundTransparency = 1, BorderSizePixel = 0,
+                Position = UDim2.fromOffset(0, 106), Size = UDim2.new(1, 0, 1, -134),
+                CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.None, ScrollBarThickness = 3,
+                ScrollingDirection = Enum.ScrollingDirection.Y, ElasticBehavior = Enum.ElasticBehavior.Never,
+                Theme = { ScrollBarImageColor3 = "Accent" }, Parent = root,
+            })
+            view.preview = Util.Label({
+                Text = "", TextSize = 11, Color = "TextDim", TextTruncate = Enum.TextTruncate.AtEnd,
+                TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.new(0, 4, 1, -22),
+                Size = UDim2.new(1, -8, 0, 20), Parent = root,
+            })
+            track(clear.Activated:Connect(function() view.search.Text = "" end))
+            track(view.search:GetPropertyChangedSignal("Text"):Connect(function()
+                if not gallery.alive then return end
+                view.items = skinGalleryItems(controller, kind, view.search.Text)
+                local count = #view.items - 1
+                view.count.Text = count .. (count == 1 and " SKIN" or " SKINS")
+                view.scroll.CanvasPosition = Vector2.zero
+                gallery:Render(view)
+            end))
+            track(view.scroll:GetPropertyChangedSignal("CanvasPosition"):Connect(function() gallery:Render(view) end))
+            track(view.scroll:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() gallery:Render(view) end))
+            track(sub.Page.Frame:GetPropertyChangedSignal("Visible"):Connect(function()
+                if sub.Page.Frame.Visible then task.defer(function() gallery:Render(view) end) end
+            end))
+            Window.Maid:Give(function()
+                for _, object in ipairs(root:GetDescendants()) do Theme.Unbind(object) end
+                Theme.Unbind(root)
+                root:Destroy()
+            end)
+        end
+        Window.Maid:Give(function() gallery.alive = false end)
+        return gallery
+    end
 
-    SkinSection:Button({
-        Title = "Restore Default Skins",
-        Icon = "rotate-ccw",
-        Style = "Default",
-        Callback = function()
-            engine:ClearSelection()
-        end,
-    })
-
-    SkinSection:Button({
-        Title = "Rescan Catalog",
-        Icon = "refresh-cw",
-        Style = "Default",
-        Callback = function()
-            engine:Rescan(false)
-        end,
-    })
-
+    local function registerSkinFlag(flag, get, set, save)
+        local handle = { NoSave = false }
+        function handle:Get() return get() end
+        function handle:Set(value, silent)
+            set(value)
+            if not silent then Window.Config:Touch() end
+        end
+        function handle:Load(value) self:Set(value, true) end
+        function handle:Save() return (save or get)() end
+        OasisUI.Flags[flag] = handle
+        Window.Config:Register(flag, handle)
+        Window.Maid:Give(function()
+            Window.Config:Unregister(flag, handle)
+            if OasisUI.Flags[flag] == handle then OasisUI.Flags[flag] = nil end
+        end)
+    end
+    registerSkinFlag("SkinchangerEnabled", function() return engine.enabled end,
+        function(value) engine:SetEnabled(value == true) end)
+    for _, kind in ipairs({ "Knife", "Gun" }) do
+        registerSkinFlag("Skinchanger" .. kind, function() return engine.selected[kind] or false end, function(value)
+            local item = type(value) == "string" and engine.byKey[value]
+            if item and item.kind == kind then engine:Select(value) else engine:ClearKind(kind) end
+        end)
+    end
+    -- Older saved configurations store a single pick. New saves retain both weapon types.
+    registerSkinFlag("SkinchangerPick", function() return engine.lastPick or false end, function(value)
+        if type(value) == "string" and engine.byKey[value] then engine:Select(value) end
+    end, function() return nil end)
+    engine.gallery = createSkinGallery(engine)
     engine:RefreshPick()
+end)()
 end
 -- END SKINCHANGER
 
@@ -6706,7 +7019,7 @@ do
             local legacySafeFarm = false
             for _, entry in ipairs(restore) do
                 local flag = type(entry) == "table" and entry[1] or nil
-                local value = type(entry) == "table" and entry[2] or nil
+                local value = if type(entry) == "table" then entry[2] else nil
                 if flag == "SafeFarm" then
                     legacySafeFarm = value == true
                 elseif type(flag) == "string" and value ~= nil then

@@ -20,6 +20,8 @@ The loader fetches the latest `mm2.lua` from `main` with a cache-busting paramet
 
 The Skinchanger applies visuals to the held weapon and to the weapon displays attached to your own character (DisplayRefKnife / DisplayRefGun).
 
+The Skinchanger has separate Knife and Gun tabs with image cards and independent name searches. Click a card to apply and enable its local preview. The first Standard card stays in the results and restores only that weapon type. Knife and Gun selections are saved independently and restored by Auto Rejoin, including Standard selections. The grid reuses visible cards while scrolling and follows the selected UI theme. The embedded catalog contains 383 visual models. Additional live catalog entries can show their image and are labelled Preview unavailable when their visual model is missing.
+
 Tool details also follow the selected skin: hotbar/backpack icon, item attributes, sound overrides and custom hold animation.
 
 The Auto End Round toggle is inside Auto Farm on the Main tab. A full coin bag starts the XP sequence. It flings a living sheriff when a gun is needed, collects the dropped gun, equips it and fires the Blatant shot at the murderer. An already available gun skips the sheriff step. Death or 60 seconds without finishing the sequence switches to repeatedly flinging the murderer while the round remains active. An active sheriff contact phase stops at the sequence's 60-second deadline, then finishes cleanup before the murderer fallback begins.
@@ -31,7 +33,7 @@ Settings includes a selectable Winter preset in the existing appearance dropdown
 Silent Aim now hooks the gun's Shoot remote and rewrites the target CFrame directly onto the murderer with movement prediction.
 Auto End Round also handles death/lobby state while an active round and a living murderer remain.
 
-All fling actions use direct character contact with repeated root placement and velocity pulses. Farm movement pauses during the fling. Cleanup restores the character position, humanoid settings and collisions, clears residual velocity and releases the movement lock. Camera settings and workspace physics settings remain unchanged. Auto End Round gates these actions on the active round.
+All fling actions use direct character contact with repeated root placement and velocity pulses. Contact bursts alternate with detached reset frames so a stalled overlap can be retried. Each attempt clears previous root references and motion before contact. Farm movement pauses during the fling. Cleanup verifies the original return position, humanoid settings, collisions and reference release. Failed cleanup is retained for recovery before the next attempt. Camera settings and workspace physics settings remain unchanged. Auto End Round gates these actions on the active round.
 
 Choose Safe Mode in Auto Farm's Farm Mode dropdown. The character lies horizontally beneath the map, hovers six studs below each coin and travels between coins from below. It skips coins within 35 horizontal studs of the murderer and routes that pass within 28 studs. Movement checks continue during travel, so an approaching murderer cancels the route. When no safe coin is available, it waits at its current position beneath the map. Disabling farming or changing modes restores the character and collisions.
 
@@ -64,4 +66,4 @@ python -m unittest discover -s tests -p 'test_mm2_*.py' -v
 & 'C:\Tools\Luau\luau-compile.exe' --null mm2.lua
 ```
 
-The tests execute source blocks extracted from `mm2.lua` against offline Roblox and OasisUI mocks. They cover farm movement and cancellation, round-end transitions, XP flow, fling cleanup, Winter theme changes and shot forwarding after scanner removal. They do not execute the full script, contact game servers or verify live collection, hits or physics replication.
+The tests execute source blocks extracted from `mm2.lua` against offline Roblox and OasisUI mocks. They cover farm movement and cancellation, round-end transitions, XP flow, fling cleanup and retries, Winter theme changes, skin decoding, gallery callbacks and virtualization, independent skin restoration, stale asynchronous loads and shot forwarding after scanner removal. They do not execute the full script, contact game servers or verify live collection, hits or physics replication.

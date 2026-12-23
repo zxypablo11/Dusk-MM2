@@ -275,6 +275,7 @@ currentTween = { Cancel = function() canceled = true end }
 local home = {}
 root.CFrame = home
 local flingLastAt = {}
+local flingRuntime = {}
 local captured, cleaned = nil, false
 local function canFling() return true end
 local function captureFlingState(player)
@@ -294,6 +295,7 @@ local function cleanupFlingState(state)
     root.AssemblyLinearVelocity = 0
     root.AssemblyAngularVelocity = 0
     cleaned = true
+    return true
 end
 local function runFling(player, allowDead, state)
     assert(player == killer and allowDead == true and state == captured)
