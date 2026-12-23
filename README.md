@@ -58,6 +58,8 @@ Probe follow-up: after the 22:03 log showed `GetPlayerLevel` returning `1, nil, 
 Probe profile watch: the 22:10 XP Test log proved that client-fired `GiveXP` (1/10/100/600, bare and with player name) and `LevelUp` leave `XP=0`, `NewXP=21631` and `Prestige=4` unchanged, while `GetPlayerLevel` stays `1, nil, false`. The probe now has a read-only `Profile` button and a `Watch` toggle that snapshots `GetFullInventory(LocalPlayer.Name)` every 1.5s and logs `[PROFILE] changed: ...` when XP/Prestige/Coins fields change, so legitimate round-end XP gains can be correlated with Live FireServer traffic.
 Probe live/watch cleanup: the 22:13 log showed the Live logger drowning in the probe's own `GetFullInventory` Watch calls and Watch firing on `PlayTime` changes every minute. Probe-initiated `InvokeServer`/`FireServer` calls now increment an internal call depth so the Live hook skips them, `PlayTime` is excluded from stat snapshots, and `[PROFILE] changed` logs only a compact diff (e.g. `XP: 0 -> 100`) instead of the full line.
 
+Fling target resolution: `Fling Murderer`/`Fling Sheriff` and Auto End Round now build a deduplicated candidate list with the actual Knife/Gun holder first, then canonicalized role-table entries (including `SelectedRole`), then the fetched fallback name even when stale role entries exist. Centered contact also recognizes lowercase `SelectedRole` values and knife holders, so the real murderer cannot be skipped by stale role data.
+
 ## Offline tests
 
 Install Python and the official Luau CLI. From the repository root, set `LUAU_BIN` to the interpreter path and run the tests. For example, in PowerShell with Luau extracted to `C:\Tools\Luau` run the following commands.

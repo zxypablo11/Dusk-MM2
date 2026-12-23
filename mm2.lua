@@ -2777,9 +2777,11 @@ local flingRuntime = {
 }
 
 function flingRuntime.isMurderer(player)
+    if not player then return false end
     if Murderer == player.Name then return true end
     local role = type(roles) == "table" and roles[player.Name]
-    return type(role) == "table" and (role.Role == "Murderer" or role.SelectedRole == "Murderer")
+    if roleNameOf(role) == "Murderer" then return true end
+    return playerHasTool(player, "Knife")
 end
 
 local function badVector(v)
@@ -3212,20 +3214,27 @@ end
 
 local function flingRole(roleNames, fallbackName, allowDead)
     local candidates = {}
-    if roles then
-        for _, player in ipairs(Players:GetPlayers()) do
-            local data = roles[player.Name]
-            local role = data and data.Role
-            if player ~= LocalPlayer and role and roleNames[role] then
-                table.insert(candidates, player)
-            end
+    local seen = {}
+    local function addCandidate(player)
+        if not player or player == LocalPlayer or seen[player] then return end
+        seen[player] = true
+        table.insert(candidates, player)
+    end
+
+    local heldTool = roleNames == MURDERER_ROLES and "Knife" or "Gun"
+    for _, player in ipairs(Players:GetPlayers()) do
+        if playerHasTool(player, heldTool) then
+            addCandidate(player)
         end
     end
-    if #candidates == 0 and fallbackName and fallbackName ~= LocalPlayer.Name then
-        local fallback = Players:FindFirstChild(fallbackName)
-        if fallback and fallback ~= LocalPlayer then
-            table.insert(candidates, fallback)
+    for _, player in ipairs(Players:GetPlayers()) do
+        local role = roleNameOf(roles and roles[player.Name])
+        if role and roleNames[role] then
+            addCandidate(player)
         end
+    end
+    if fallbackName and fallbackName ~= LocalPlayer.Name then
+        addCandidate(Players:FindFirstChild(fallbackName))
     end
     for _, player in ipairs(candidates) do
         if flingTarget(player, allowDead) then

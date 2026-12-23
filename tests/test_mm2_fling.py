@@ -102,6 +102,21 @@ local roundAlive=true
 local function IsAlive(player)
     return roundAlive and player.Character and player.Character.humanoid.Health>0
 end
+local function roleNameOf(entry)
+    if type(entry)~="table" then return nil end
+    local raw=entry.Role
+    if type(raw)~="string" then raw=entry.SelectedRole end
+    if type(raw)~="string" then return nil end
+    local lower=string.lower(raw)
+    if lower=="murderer" then return "Murderer" end
+    if lower=="sheriff" then return "Sheriff" end
+    if lower=="hero" then return "Hero" end
+    if lower=="innocent" then return "Innocent" end
+    return raw
+end
+local function playerHasTool(player,kind)
+    return player.tool==kind
+end
 local VOID_Y=-500
 local farmMoveState={generation=0,collisions={}}
 local safeFarmState={active=false}
@@ -721,6 +736,36 @@ beforeFrame=function()
         near((root.Position-targetRoot.Position).Magnitude,0)
         near(root.CFrame.pitch,-math.pi/2)
         targetHumanoid.Health=0
+    end
+end
+assert(flingTarget(target,false))
+atHome()
+''')
+
+    def test_lowercase_selected_role_and_knife_holder_select_inside_contact(self):
+        self.run_luau(r'''
+roles[target.Name]={SelectedRole="murderer"}
+local contacts=0
+beforeFrame=function()
+    if hasContact() then
+        contacts+=1
+        near((root.Position-targetRoot.Position).Magnitude,0)
+        near(root.CFrame.pitch,-math.pi/2)
+        if contacts==3 then targetHumanoid.Health=0 end
+    end
+end
+assert(flingTarget(target,false))
+atHome()
+''')
+        self.run_luau(r'''
+target.tool="Knife"
+local contacts=0
+beforeFrame=function()
+    if hasContact() then
+        contacts+=1
+        near((root.Position-targetRoot.Position).Magnitude,0)
+        near(root.CFrame.pitch,-math.pi/2)
+        if contacts==3 then targetHumanoid.Health=0 end
     end
 end
 assert(flingTarget(target,false))
