@@ -783,6 +783,44 @@ near(root.Velocity.Magnitude,0)
 atHome()
 ''')
 
+    def test_touch_fling_slams_through_target_and_pins_local_back(self):
+        self.run_luau(r'''
+local sawLaunch=false
+local spikeIndex=nil
+beforeFrame=function()
+    if spikeIndex then
+        local pinned=false
+        for i=spikeIndex+1,#writes do
+            local write=writes[i]
+            if write.part==root and write.key=="CFrame"
+                and (write.value.Position-targetRoot.Position).Magnitude<=0.001 then
+                pinned=true
+            end
+        end
+        assert(pinned,"Pulse did not pin the local character back to the contact frame")
+        spikeIndex=nil
+    end
+end
+assert(flingTarget(target,false)==false)
+for i,write in ipairs(writes) do
+    if write.part==root and write.key=="AssemblyLinearVelocity" and write.value.Y>=10000 then
+        spikeIndex=i
+        for j=i-1,1,-1 do
+            local candidate=writes[j]
+            if candidate.part==root and candidate.key=="CFrame" then
+                local distance=(candidate.value.Position-targetRoot.Position).Magnitude
+                assert(math.abs(distance-2)<0.001,"Touch-fling did not launch from behind the target: "..distance)
+                sawLaunch=true
+                break
+            end
+        end
+        break
+    end
+end
+assert(sawLaunch,"Touch-fling launch CFrame was never written")
+atHome()
+''')
+
     def test_touch_fling_pulse_runs_for_extended_attempt(self):
         self.run_luau(r'''
 local contacts=0

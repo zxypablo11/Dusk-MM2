@@ -3149,33 +3149,39 @@ function flingRuntime.runLemresy(player, allowDead, state, deadline)
             -- Translate only, retaining the rotation produced by BodyThrust.
             root.CFrame = root.CFrame + (destination - root.Position)
         end
-        -- Hidden touch-fling velocity pulse: collide the target with a huge one-frame local speed.
+        -- Hidden touch-fling velocity pulse: slam through the target, then pin the local character
+        -- back to contact so the target is launched instead of the user flying themselves.
         local contactVelocity = root.AssemblyLinearVelocity
         if typeof(contactVelocity) ~= "Vector3" then contactVelocity = root.Velocity end
         if typeof(contactVelocity) == "Vector3" and not badVector(contactVelocity) then
+            local contactFrame = root.CFrame
             local function setRootVelocity(value)
                 pcall(function() root.AssemblyLinearVelocity = value end)
                 pcall(function()
                     if typeof(root.Velocity) == "Vector3" then root.Velocity = value end
                 end)
             end
-            -- Standing still must still launch through the target: aim a horizontal base velocity from home.
-            local baseVelocity = contactVelocity
-            local horizontal = Vector3.new(contactVelocity.X, 0, contactVelocity.Z)
-            if horizontal.Magnitude < 1 then
-                local approach = targetRoot.Position - state.home.Position
-                horizontal = Vector3.new(approach.X, 0, approach.Z)
-                if horizontal.Magnitude < 0.01 then horizontal = Vector3.new(1, 0, 0) end
-                baseVelocity = Vector3.new(horizontal.Unit.X, contactVelocity.Y, horizontal.Unit.Z)
+            local approach = targetRoot.Position - state.home.Position
+            local direction = Vector3.new(approach.X, 0, approach.Z)
+            if direction.Magnitude < 0.01 then
+                direction = Vector3.new(1, 0, 0)
+            else
+                direction = direction.Unit
             end
-            setRootVelocity(baseVelocity * 10000 + Vector3.new(0, 10000, 0))
+            -- Start two studs behind the target and launch through it at touch-fling speed.
+            pcall(function()
+                root.CFrame = CFrame.new(targetRoot.Position - direction * 2) * contactFrame.Rotation
+            end)
+            setRootVelocity(Vector3.new(direction.X * 10000, 10000, direction.Z * 10000))
             pcall(function() RunService.RenderStepped:Wait() end)
             if flingRuntime.ownsState(state) then
                 setRootVelocity(contactVelocity)
+                pcall(function() root.CFrame = contactFrame end)
                 pcall(function() RunService.Stepped:Wait() end)
             end
             if flingRuntime.ownsState(state) and humanoid and humanoid.Health > 0 then
                 setRootVelocity(contactVelocity + Vector3.new(0, movel, 0))
+                pcall(function() root.CFrame = contactFrame end)
             end
             movel = -movel
         end
