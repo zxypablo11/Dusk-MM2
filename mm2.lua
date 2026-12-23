@@ -2442,7 +2442,7 @@ local function AutoFarm()
         end
 
         if not IsAlive(LocalPlayer, roles)
-            or (not Murderer and not findMurdererPlayer() and #getCoinParts() == 0) then
+            or (not safeMode and not Murderer and not findMurdererPlayer() and #getCoinParts() == 0) then
             if safeMode then
                 farmRoundState.stop()
             else
