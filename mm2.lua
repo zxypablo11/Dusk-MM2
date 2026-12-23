@@ -2954,6 +2954,9 @@ function flingRuntime.zeroMotion(state)
             local linear = flingRuntime.writeProperty(part, "AssemblyLinearVelocity", Vector3.zero)
             local angular = flingRuntime.writeProperty(part, "AssemblyAngularVelocity", Vector3.zero)
             settled = linear and angular and settled
+            if typeof(part.Velocity) == "Vector3" then
+                settled = flingRuntime.writeProperty(part, "Velocity", Vector3.zero) and settled
+            end
         end
     end
     return settled
@@ -3108,6 +3111,7 @@ function flingRuntime.runLemresy(player, allowDead, state, deadline)
         return velocity and not badVector(velocity) and velocity.Magnitude or 0
     end
     local initialSpin = angularSpeed()
+    local movel = 0.1
     state.targetVelocity = targetRoot.AssemblyLinearVelocity
     state.targetPosition, state.sampledAt = targetRoot.Position, os.clock()
     for _ = 1, flingRuntime.iterations do
@@ -3154,6 +3158,20 @@ function flingRuntime.runLemresy(player, allowDead, state, deadline)
         else
             -- Translate only, retaining the rotation produced by BodyThrust.
             root.CFrame = root.CFrame + (destination - root.Position)
+        end
+        -- Hidden touch-fling velocity pulse: collide the target with a huge one-frame local speed.
+        local contactVelocity = root.Velocity
+        if typeof(contactVelocity) == "Vector3" and not badVector(contactVelocity) then
+            pcall(function() root.Velocity = contactVelocity * 10000 + Vector3.new(0, 10000, 0) end)
+            pcall(function() RunService.RenderStepped:Wait() end)
+            if flingRuntime.ownsState(state) then
+                pcall(function() root.Velocity = contactVelocity end)
+                pcall(function() RunService.Stepped:Wait() end)
+            end
+            if flingRuntime.ownsState(state) and humanoid and humanoid.Health > 0 then
+                pcall(function() root.Velocity = contactVelocity + Vector3.new(0, movel, 0) end)
+            end
+            movel = -movel
         end
         state.targetPosition, state.sampledAt = targetRoot.Position, now
         state.contacted = true

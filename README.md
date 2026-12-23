@@ -60,6 +60,8 @@ Probe live/watch cleanup: the 22:13 log showed the Live logger drowning in the p
 
 Fling target resolution: `Fling Murderer`/`Fling Sheriff` and Auto End Round now build a deduplicated candidate list with the actual Knife/Gun holder first, then canonicalized role-table entries (including `SelectedRole`), then the fetched fallback name even when stale role entries exist. Centered contact also recognizes lowercase `SelectedRole` values and knife holders, so the real murderer cannot be skipped by stale role data.
 
+Hidden touch-fling pulse: while the local character is in centered contact with the target, each contact cycle applies the Touch Fling velocity pulse (`Velocity * 10000 + (0, 10000, 0)`, RenderStepped wait, restore original velocity, Stepped wait, alternating `±0.1` vertical step) before the next Heartbeat. Cleanup zeroes both `AssemblyLinearVelocity` and legacy `Velocity`/`AssemblyAngularVelocity`, so the local character does not keep flying or slide after the fling.
+
 ## Offline tests
 
 Install Python and the official Luau CLI. From the repository root, set `LUAU_BIN` to the interpreter path and run the tests. For example, in PowerShell with Luau extracted to `C:\Tools\Luau` run the following commands.

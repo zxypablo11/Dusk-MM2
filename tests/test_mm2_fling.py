@@ -168,6 +168,8 @@ local RunService={Heartbeat={Wait=function()
     invokeFrame(beforeFrame)
     invokeFrame(afterFrame)
 end}}
+RunService.RenderStepped={Wait=function() end}
+RunService.Stepped={Wait=function() end}
 local function near(a,b) assert(math.abs(a-b)<0.00001,tostring(a).." ~= "..tostring(b)) end
 local function atHome()
     near(root.Position.X,0); near(root.Position.Y,20); near(root.Position.Z,0)
@@ -739,6 +741,33 @@ beforeFrame=function()
     end
 end
 assert(flingTarget(target,false))
+atHome()
+''')
+
+    def test_hidden_touch_fling_velocity_pulse_spikes_and_restores(self):
+        self.run_luau(r'''
+root.Velocity=Vector3.zero
+writes={}
+local spikeSeen,verticalSeen=false,false
+local contacts=0
+beforeFrame=function()
+    for _,write in ipairs(writes) do
+        if write.part==root and write.key=="Velocity" and write.value.Y>=10000 then
+            spikeSeen=true
+        end
+        if write.part==root and write.key=="Velocity" and math.abs(write.value.Y)<=0.11 then
+            verticalSeen=true
+        end
+    end
+    if hasContact() then
+        contacts+=1
+        if contacts==4 then targetRoot.AssemblyLinearVelocity=Vector3.new(251,0,0) end
+    end
+end
+assert(flingTarget(target,false)==true)
+assert(spikeSeen,"Hidden touch-fling velocity spike was never applied")
+assert(verticalSeen,"Hidden touch-fling restored/step velocity was never applied")
+near(root.Velocity.Magnitude,0)
 atHome()
 ''')
 
