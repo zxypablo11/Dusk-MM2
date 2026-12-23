@@ -135,14 +135,14 @@ local hiddenAttempts={}
 local rejectHidden=false
 local hiddenWriteHook,hiddenReadHook=nil,nil
 local hiddenReadDefault=false
-local function sethiddenproperty(part,key,value)
+local function setHiddenProperty(part,key,value)
     hiddenAttempts[#hiddenAttempts+1]={part=part,key=key,value=value,at=now}
     if rejectHidden then error("hidden property unavailable") end
     if hiddenWriteHook and hiddenWriteHook(part,key,value)==false then return end
     hiddenWrites[#hiddenWrites+1]={part=part,key=key,value=value}
     part.hidden[key]=value
 end
-local function gethiddenproperty(part,key)
+local function getHiddenProperty(part,key)
     if hiddenReadHook then hiddenReadHook(part,key) end
     if part.hidden[key]==nil and hiddenReadDefault then return part end
     return part.hidden[key]
@@ -464,7 +464,7 @@ beforeFrame=function()
 end
 assert(flingTarget(target,false)==true)
 atHome()
-''', prefix="sethiddenproperty=nil; gethiddenproperty=nil\n")
+''', prefix="setHiddenProperty=nil; getHiddenProperty=nil\n")
 
 
     def test_success_cooldown_blocks_an_immediate_second_attempt(self):

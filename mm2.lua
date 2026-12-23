@@ -2,7 +2,9 @@ if not game:IsLoaded() then
     game.Loaded:Wait()
 end
 
--- Executor globals can be missing inside nested loadstring chunks; pull them in first.
+-- Keep these fallbacks local to this script.
+local setHiddenProperty, getHiddenProperty = sethiddenproperty, gethiddenproperty
+local fireTouchInterest = firetouchinterest
 do
     local genv
     local ok, result = pcall(function()
@@ -12,20 +14,20 @@ do
         genv = result
     end
     if type(genv) == "table" then
-        if type(sethiddenproperty) ~= "function" then
+        if type(setHiddenProperty) ~= "function" then
             local hiddenSetter = rawget(genv, "sethiddenproperty") or rawget(genv, "sethiddenprop")
             if type(hiddenSetter) == "function" then
-                sethiddenproperty = hiddenSetter
+                setHiddenProperty = hiddenSetter
             end
         end
-        if type(gethiddenproperty) ~= "function" then
+        if type(getHiddenProperty) ~= "function" then
             local hiddenGetter = rawget(genv, "gethiddenproperty") or rawget(genv, "gethiddenprop")
             if type(hiddenGetter) == "function" then
-                gethiddenproperty = hiddenGetter
+                getHiddenProperty = hiddenGetter
             end
         end
-        if type(firetouchinterest) ~= "function" and type(rawget(genv, "firetouchinterest")) == "function" then
-            firetouchinterest = rawget(genv, "firetouchinterest")
+        if type(fireTouchInterest) ~= "function" and type(rawget(genv, "firetouchinterest")) == "function" then
+            fireTouchInterest = rawget(genv, "firetouchinterest")
         end
         if http_request == nil and rawget(genv, "http_request") ~= nil then
             http_request = rawget(genv, "http_request")
@@ -619,9 +621,10 @@ local function roleNameOf(entry: unknown)
     if type(entry) ~= "table" then
         return nil
     end
-    local raw = entry.Role
+    local fields = entry :: { Role: unknown, SelectedRole: unknown }
+    local raw = fields.Role
     if type(raw) ~= "string" then
-        raw = entry.SelectedRole
+        raw = fields.SelectedRole
     end
     if type(raw) ~= "string" then
         return nil
@@ -890,9 +893,9 @@ function CoinAttribute(part, CheckCoin)
     local humanoidPosition = root.Position
 
     if (partPosition - humanoidPosition).Magnitude <= 4 and shared.Premium then task.wait()
-        firetouchinterest(part, root, 1)
+        fireTouchInterest(part, root, 1)
         task.wait(.1)
-        firetouchinterest(part, root, 0)
+        fireTouchInterest(part, root, 0)
         part:Destroy()
     end
     if (partPosition - humanoidPosition).Magnitude <= 2 then task.wait(.1)
@@ -1326,7 +1329,7 @@ local lastLobbyResetAt = 0
 
 local farmMoveState = {
     generation = 0,
-    collisions = setmetatable({}, { __mode = "k" }),
+    collisions = {} :: { [BasePart]: boolean },
     character = nil,
     characterAt = 0,
     lastMoveAt = 0,
@@ -1335,6 +1338,7 @@ local farmMoveState = {
     lastPositionAt = 0,
     unstableUntil = 0,
 }
+setmetatable(farmMoveState.collisions, { __mode = "k" })
 
 local function applyFarmNoclip(character)
     for _, part in ipairs(character:GetDescendants()) do
@@ -1449,8 +1453,8 @@ local function resetSafeTouchState()
     local contact = safeTouchState.contactCoin
     local root = safeTouchState.root
     if contact and root and contact.Parent and root.Parent
-        and contact:GetAttribute("Collected") ~= true and typeof(firetouchinterest) == "function" then
-        pcall(firetouchinterest, root, contact, 1)
+        and contact:GetAttribute("Collected") ~= true and typeof(fireTouchInterest) == "function" then
+        pcall(fireTouchInterest, root, contact, 1)
     end
     safeTouchState.coin = nil
     safeTouchState.root = nil
@@ -1698,8 +1702,8 @@ local function safeCollectCoin(coin, humanoidRootPart, now)
     end
     if safeTouchState.contactCoin then
         if now >= safeTouchState.contactEndsAt then
-            if safeTouchState.contactCoin.Parent and typeof(firetouchinterest) == "function" then
-                pcall(firetouchinterest, humanoidRootPart, safeTouchState.contactCoin, 1)
+            if safeTouchState.contactCoin.Parent and typeof(fireTouchInterest) == "function" then
+                pcall(fireTouchInterest, humanoidRootPart, safeTouchState.contactCoin, 1)
             end
             safeTouchState.contactCoin = nil
             safeTouchState.contactEndsAt = 0
@@ -1723,8 +1727,8 @@ local function safeCollectCoin(coin, humanoidRootPart, now)
         if now >= safeTouchState.nextTouchAt and safeTouchState.attempts < 3 then
             safeTouchState.attempts += 1
             safeTouchState.nextTouchAt = now + 0.4
-            if typeof(firetouchinterest) == "function" and humanoidRootPart.Parent and coin.Parent then
-                local ok = pcall(firetouchinterest, humanoidRootPart, coin, 0)
+            if typeof(fireTouchInterest) == "function" and humanoidRootPart.Parent and coin.Parent then
+                local ok = pcall(fireTouchInterest, humanoidRootPart, coin, 0)
                 if ok then
                     safeTouchState.contactCoin = coin
                     safeTouchState.contactEndsAt = now + 0.06
@@ -1844,9 +1848,9 @@ local function grabDroppedGun(humanoidRootPart)
     elseif touchPart then
         pcall(function() touchPart.CFrame = humanoidRootPart.CFrame end)
     end
-    if touchPart and typeof(firetouchinterest) == "function" then
-        pcall(firetouchinterest, touchPart, humanoidRootPart, 1)
-        pcall(firetouchinterest, touchPart, humanoidRootPart, 0)
+    if touchPart and typeof(fireTouchInterest) == "function" then
+        pcall(fireTouchInterest, touchPart, humanoidRootPart, 1)
+        pcall(fireTouchInterest, touchPart, humanoidRootPart, 0)
     end
     return true
 end
@@ -2704,7 +2708,7 @@ AutoFarmModule:Dropdown({
         resetSafeTouchState()
         table.clear(safeCoinCooldowns)
         DestroyBody()
-        if Value == "Safe Mode" and typeof(firetouchinterest) ~= "function" then
+        if Value == "Safe Mode" and typeof(fireTouchInterest) ~= "function" then
             OasisUI:Notify({
                 Title = "Safe Mode",
                 Content = "Collecting coins from below requires firetouchinterest.",
@@ -2770,6 +2774,7 @@ local SHERIFF_ROLES = { Sheriff = true, Hero = true }
 local MURDERER_ROLES = { Murderer = true }
 local flingLastAt = setmetatable({}, { __mode = "k" })
 local flingRuntime = {
+    pendingState = nil,
     resetFrames = 2,
     duration = 8,
     iterations = 200,
@@ -2791,8 +2796,8 @@ end
 
 function flingRuntime.writeReference(part, key, value)
     local wrote = false
-    if typeof(sethiddenproperty) == "function" then
-        local ok, result = pcall(sethiddenproperty, part, key, value)
+    if typeof(setHiddenProperty) == "function" then
+        local ok, result = pcall(setHiddenProperty, part, key, value)
         wrote = ok and result ~= false
     end
     local tracked = flingRuntime.references[part]
@@ -2802,8 +2807,8 @@ function flingRuntime.writeReference(part, key, value)
         flingRuntime.references[part] = tracked
     end
     local matched, readable = wrote, false
-    if typeof(gethiddenproperty) == "function" then
-        local read, current = pcall(gethiddenproperty, part, key)
+    if typeof(getHiddenProperty) == "function" then
+        local read, current = pcall(getHiddenProperty, part, key)
         if read then
             matched, readable = current == value, true
         end
@@ -2817,7 +2822,7 @@ end
 
 local function releaseFlingPart(part)
     if not part then return true end
-    if typeof(sethiddenproperty) ~= "function" and typeof(gethiddenproperty) ~= "function" then
+    if typeof(setHiddenProperty) ~= "function" and typeof(getHiddenProperty) ~= "function" then
         return flingRuntime.references[part] == nil
     end
     -- One failed clear must never prevent the other reference from clearing.
@@ -3736,7 +3741,13 @@ local function getDisconnectReason()
         return "player removed"
     end
     local okError, message = pcall(function()
-        return game:GetService("GuiService"):GetErrorMessage()
+        local gui = game:GetService("GuiService")
+        local text = gui:GetUiMessage()
+        -- Informational UI messages can also be nonempty.
+        if text ~= "" and gui:GetErrorCode() ~= Enum.ConnectionError.OK then
+            return text
+        end
+        return nil
     end)
     if okError and type(message) == "string" and message ~= "" then
         return "error: " .. message
@@ -4066,7 +4077,9 @@ function KillAll()
         Equip("Knife")
 
         for _, player in ipairs(game.Players:GetPlayers()) do
-            game:GetService("Players").LocalPlayer.Character.Knife.Events.HandleTouched:FireServer(workspace[player.Name].HumanoidRootPart)
+            game:GetService("Players").LocalPlayer.Character.Knife.Events.HandleTouched:FireServer(
+                (workspace[player.Name] :: { HumanoidRootPart: BasePart }).HumanoidRootPart
+            )
         end
     end)
 end
@@ -6963,7 +6976,12 @@ Mi4zNTUzOC9ZPRUxM+8DvewPI1n/FAOCCyE3MHONACrFD4ILWg/SMRQAw94BBABONTM4MBsID0xXYQB4
             Window.Config:Touch()
         end
         local function makeCard(view)
-            local card = { selected = false, hovered = false }
+            local card = {
+                selected = false,
+                hovered = false,
+                item = nil :: { key: string | false, name: string, source: string?, model: unknown, image: string? }?,
+                color = nil :: Color3?,
+            }
             card.button = Util.New("ImageButton", {
                 Name = "WeaponCard", Image = "", ClipsDescendants = true,
                 Theme = {

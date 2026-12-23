@@ -100,7 +100,7 @@ local Tabs = { Main = { Module = function(_, config)
     callbacks.AutoFarm = config.Callback
     return { Dropdown = function(_, dropdown) callbacks.Mode = dropdown.Callback end }
 end } }
-local function firetouchinterest() end
+local function fireTouchInterest() end
 local caught = {}
 local nativePcall = pcall
 local function pcall(fn, ...)
